@@ -4,29 +4,30 @@
 
 @layer base {
   body {
-    @apply bg-surface-subtle text-gray-900 font-sans antialiased;
+    @apply bg-bg text-text-primary font-sans antialiased;
+    font-size: 14px;
   }
 }
 
 @layer components {
   .btn {
-    @apply inline-flex items-center justify-center px-4 py-2 rounded-lg font-medium text-sm transition-colors focus:outline-none focus:ring-2 focus:ring-brand focus:ring-offset-2;
+    @apply inline-flex items-center justify-center px-4 py-2 rounded-lg font-medium text-sm transition-colors focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2;
   }
 
   .btn-primary {
-    @apply bg-brand text-white hover:bg-brand-dark;
+    @apply bg-accent text-white hover:opacity-90;
   }
 
   .btn-secondary {
-    @apply bg-surface-subtle border border-surface-border text-gray-700 hover:bg-gray-100;
+    @apply bg-surface-2 border border-surface-border text-text-primary hover:bg-surface-border;
   }
 
   .card {
-    @apply bg-surface rounded-xl border border-surface-border shadow-sm;
+    @apply bg-surface rounded-[14px] border border-surface-border;
   }
 
   .input {
-    @apply w-full px-3 py-2 border border-surface-border rounded-lg bg-surface text-gray-900 placeholder-gray-400
-           focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent text-sm;
+    @apply w-full px-3 py-2 border border-surface-border rounded-lg bg-surface text-text-primary placeholder-text-muted
+           focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent text-sm;
   }
 }

@@ -2,7 +2,6 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { apiService } from '../services/api';
 import { Agent } from '../types';
-import Logo from './Logo';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -12,7 +11,6 @@ interface NavItem {
   label: string;
   path: string;
   icon: React.ReactNode;
-  highlight?: boolean;
 }
 
 /* ─── Icons ─────────────────────────────────────────────────────────────── */
@@ -24,31 +22,42 @@ const ActionCenterIcon = () => (
   </svg>
 );
 
-const PerformanceIcon = () => (
+const TopCreativesIcon = () => (
   <svg className="w-[18px] h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
-      d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+      d="M12 21a9 9 0 010-18c4.97 0 9 4.03 9 9a4.5 4.5 0 01-4.5 4.5H15a1.5 1.5 0 00-1.5 1.5c0 .83.67 1.5 1.5 1.5" />
+    <circle cx="7.5" cy="11.5" r="1.5" fill="currentColor" />
+    <circle cx="12" cy="8" r="1.5" fill="currentColor" />
+    <circle cx="16.5" cy="11.5" r="1.5" fill="currentColor" />
   </svg>
 );
 
 const TopAdsIcon = () => (
   <svg className="w-[18px] h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
-      d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z" />
+      d="M11 5.882V19.24a1.76 1.76 0 01-3.417.592l-2.147-6.15M18 13a3 3 0 100-6M5.436 13.683A4.001 4.001 0 017 6h1.832c4.1 0 7.625-1.234 9.168-3v14c-1.543-1.766-5.067-3-9.168-3H7a3.988 3.988 0 01-1.564-.317z" />
   </svg>
 );
 
 const AdSetsIcon = () => (
   <svg className="w-[18px] h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
-      d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+      d="M2 6a2 2 0 012-2h5l2 2h9a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V6z" />
+    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
+      d="M8 14h8M8 11h4" />
   </svg>
 );
 
 const AgentsIcon = () => (
   <svg className="w-[18px] h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
-      d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+      d="M9 3.5V2m6 1.5V2M5.5 8h13A1.5 1.5 0 0120 9.5v5a1.5 1.5 0 01-1.5 1.5h-13A1.5 1.5 0 014 14.5v-5A1.5 1.5 0 015.5 8z" />
+    <circle cx="9" cy="12" r="1" fill="currentColor" />
+    <circle cx="15" cy="12" r="1" fill="currentColor" />
+    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
+      d="M8 16v2a2 2 0 002 2h4a2 2 0 002-2v-2" />
+    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
+      d="M12 2v1.5M2 11h2M20 11h2" />
   </svg>
 );
 
@@ -62,7 +71,7 @@ const UsersIcon = () => (
 const CreativeStudioIcon = () => (
   <svg className="w-[18px] h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
-      d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+      d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z" />
   </svg>
 );
 
@@ -88,9 +97,10 @@ const LogoutIcon = () => (
   </svg>
 );
 
-const ChevronIcon = () => (
-  <svg className="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+const SunIcon = () => (
+  <svg className="w-[18px] h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
+      d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
   </svg>
 );
 
@@ -101,18 +111,39 @@ const SparklesIcon = () => (
   </svg>
 );
 
+const ChevronIcon = () => (
+  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+  </svg>
+);
+
 /* ─── Nav config ─────────────────────────────────────────────────────────── */
 
 const navItems: NavItem[] = [
-  { label: 'Action Center',  path: '/action-center',  icon: <ActionCenterIcon /> },
-  { label: 'Performance',    path: '/dashboard',      icon: <PerformanceIcon /> },
-  { label: 'Top Ads',        path: '/top-ads',        icon: <TopAdsIcon /> },
-  { label: 'Ad Sets',        path: '/ad-sets',        icon: <AdSetsIcon /> },
-  { label: 'Agents',         path: '/agents',         icon: <AgentsIcon /> },
-  { label: 'Users',          path: '/users',          icon: <UsersIcon /> },
-  { label: 'Creative Studio', path: '/creative-studio', icon: <CreativeStudioIcon />, highlight: true },
-  { label: 'Notifications',  path: '/notifications',  icon: <NotificationsIcon /> },
+  { label: 'Action Center',   path: '/action-center',   icon: <ActionCenterIcon /> },
+  { label: 'Top Creatives',   path: '/top-creatives',   icon: <TopCreativesIcon /> },
+  { label: 'Top Ads',         path: '/top-ads',         icon: <TopAdsIcon /> },
+  { label: 'Ad Sets',         path: '/ad-sets',         icon: <AdSetsIcon /> },
+  { label: 'Agents',          path: '/agents',          icon: <AgentsIcon /> },
+  { label: 'Users',           path: '/users',           icon: <UsersIcon /> },
+  { label: 'Creative Studio', path: '/creative-studio', icon: <CreativeStudioIcon /> },
+  { label: 'Notifications',   path: '/notifications',   icon: <NotificationsIcon /> },
 ];
+
+/* ─── Page title map ────────────────────────────────────────────────────── */
+
+const pageTitles: Record<string, string> = {
+  '/action-center': 'Action Center',
+  '/top-creatives': 'Top Creatives',
+  '/top-ads': 'Top Ads',
+  '/ad-sets': 'Ad Sets',
+  '/agents': 'Agents',
+  '/users': 'Users',
+  '/creative-studio': 'Creative Studio',
+  '/notifications': 'Notifications',
+  '/dashboard': 'Dashboard',
+  '/settings': 'Settings',
+};
 
 /* ─── JWT helper ─────────────────────────────────────────────────────────── */
 
@@ -131,6 +162,14 @@ function parseToken(token: string | null): { email: string; role: string } | nul
 
 function capitalize(str: string): string {
   return str.charAt(0).toUpperCase() + str.slice(1).toLowerCase();
+}
+
+function getInitials(email: string): string {
+  const parts = email.split('@')[0].split(/[._-]/);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+  return email.substring(0, 2).toUpperCase();
 }
 
 /* ─── Component ──────────────────────────────────────────────────────────── */
@@ -173,24 +212,28 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     navigate('/login');
   };
 
+  const currentTitle = pageTitles[location.pathname] ||
+    Object.entries(pageTitles).find(([path]) => location.pathname.startsWith(path))?.[1] ||
+    'Dashboard';
+
   /* ── Workspace selector ── */
   const renderWorkspaceSelector = () => (
-    <div className="relative px-3 mb-2">
+    <div className="relative px-5 pb-5 border-b border-white/[0.08] mb-2">
       <button
         onClick={() => setWsDropdownOpen(!wsDropdownOpen)}
-        className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg border border-gray-200 hover:border-gray-300 transition-colors"
+        className="w-full flex items-center justify-between"
       >
         <div className="flex flex-col items-start min-w-0">
-          <span className="text-[11px] text-[#606060] leading-tight">Workspace</span>
-          <span className="text-sm font-semibold text-[#202224] truncate max-w-[140px]">
-            {selectedAgent?.name || 'My Workspace Name'}
+          <span className="text-[10px] uppercase tracking-[0.1em] text-white/[0.35] leading-tight">Workspace</span>
+          <span className="text-[13px] font-medium text-white/80 truncate max-w-[140px]">
+            {selectedAgent?.name || 'My Workspace'}
           </span>
         </div>
         <ChevronIcon />
       </button>
 
       {wsDropdownOpen && agents.length > 0 && (
-        <div className="absolute left-3 right-3 top-full mt-1 z-50 bg-white rounded-lg border border-gray-200 shadow-lg py-1 max-h-48 overflow-y-auto">
+        <div className="absolute left-3 right-3 top-full mt-1 z-50 bg-[#2a2a28] rounded-lg border border-white/10 shadow-lg py-1 max-h-48 overflow-y-auto">
           {agents.map((agent) => (
             <button
               key={agent.id}
@@ -198,14 +241,14 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
                 setSelectedAgent(agent);
                 setWsDropdownOpen(false);
               }}
-              className={`w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-gray-50 transition-colors ${
-                selectedAgent?.id === agent.id ? 'bg-brand-light' : ''
+              className={`w-full flex items-center gap-2 px-3 py-2 text-sm text-white/70 hover:bg-white/10 transition-colors ${
+                selectedAgent?.id === agent.id ? 'bg-white/10 text-white' : ''
               }`}
             >
               <span className={`w-2 h-2 rounded-full shrink-0 ${
-                agent.status === 'ONLINE' ? 'bg-green-500' : 'bg-gray-300'
+                agent.status === 'ONLINE' ? 'bg-green-500' : 'bg-gray-500'
               }`} />
-              <span className="truncate text-[#202224]">{agent.name}</span>
+              <span className="truncate">{agent.name}</span>
             </button>
           ))}
         </div>
@@ -222,81 +265,72 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
           key={item.path}
           onClick={() => { navigate(item.path); onNavigate?.(); setWsDropdownOpen(false); }}
           className={[
-            'w-full flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm transition-colors',
+            'w-full flex items-center gap-[10px] px-[10px] py-[9px] rounded-lg text-[13.5px] transition-all mb-[2px]',
             active
-              ? 'bg-brand text-white font-semibold'
-              : 'text-[#202224] font-semibold hover:bg-brand-light',
+              ? 'bg-white/10 text-white font-medium'
+              : 'text-white/50 hover:text-white/[0.85] hover:bg-white/[0.06]',
           ].join(' ')}
         >
           {item.icon}
           {item.label}
+          {active && <span className="w-1.5 h-1.5 rounded-full bg-accent ml-auto" />}
         </button>
       );
     });
 
-  /* ── AI Assistant button ── */
-  const renderAIButton = () => (
-    <div className="px-3 mb-2">
-      <button className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium text-white bg-gradient-to-r from-[#2299e8] to-[#8a2de7] hover:opacity-90 transition-all shadow-sm cursor-pointer">
-        <SparklesIcon />
-        AI Assistant
-      </button>
-    </div>
-  );
-
-  /* ── Bottom actions ── */
-  const renderBottom = (onNavigate?: () => void) => (
-    <>
-      <div className="flex items-center gap-2 px-4 py-2 mb-1">
-        <span className="text-xs text-gray-500">Light Mode</span>
-      </div>
-      <button
-        onClick={() => { navigate('/settings'); onNavigate?.(); }}
-        className="w-full flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-semibold text-[#202224] hover:bg-brand-light transition-colors"
-      >
-        <SettingsIcon />
-        Settings
-      </button>
-      <button
-        onClick={handleLogout}
-        className="w-full flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-semibold text-[#202224] hover:bg-brand-light transition-colors"
-      >
-        <LogoutIcon />
-        Logout
-      </button>
-    </>
-  );
-
   /* ── Sidebar shell ── */
   const sidebarShell = (onNavigate?: () => void) => (
-    <div className="flex flex-col h-full bg-white border-r border-[#e0e0e0] shadow-[2px_0_8px_rgba(0,0,0,0.04)]">
+    <div className="flex flex-col h-full bg-[#1A1A18]">
       {/* Logo */}
-      <div className="px-5 py-5 shrink-0">
-        <Logo />
+      <div className="px-5 pt-6 pb-7">
+        <span className="font-display font-extrabold text-lg text-white tracking-[0.06em]">ACES</span>
       </div>
 
       {/* Workspace selector */}
       {renderWorkspaceSelector()}
 
       {/* Primary nav */}
-      <nav className="flex-1 px-3 space-y-0.5 overflow-y-auto py-1">
+      <nav className="flex-1 px-3 py-1 overflow-y-auto">
         {renderNav(onNavigate)}
       </nav>
 
-      {/* AI Assistant */}
-      {renderAIButton()}
+      {/* Footer */}
+      <div className="px-3 pb-4 pt-4 border-t border-white/[0.08] shrink-0">
+        {/* AI Assistant button */}
+        <button className="w-full flex items-center gap-2 px-3 py-[10px] rounded-lg text-[13px] font-medium text-white bg-accent hover:opacity-90 transition-opacity mb-3">
+          <SparklesIcon />
+          AI Assistant
+        </button>
 
-      {/* Bottom actions */}
-      <div className="px-3 pb-5 pt-3 border-t border-gray-100 shrink-0 space-y-0.5">
-        {renderBottom(onNavigate)}
+        {/* Bottom nav */}
+        <div className="flex flex-col gap-[2px]">
+          <button className="w-full flex items-center gap-[10px] px-[10px] py-[9px] rounded-lg text-[13.5px] text-white/50 hover:text-white/[0.85] hover:bg-white/[0.06] transition-all">
+            <SunIcon />
+            Light Mode
+          </button>
+          <button
+            onClick={() => { navigate('/settings'); onNavigate?.(); }}
+            className="w-full flex items-center gap-[10px] px-[10px] py-[9px] rounded-lg text-[13.5px] text-white/50 hover:text-white/[0.85] hover:bg-white/[0.06] transition-all"
+          >
+            <SettingsIcon />
+            Settings
+          </button>
+          <button
+            onClick={handleLogout}
+            className="w-full flex items-center gap-[10px] px-[10px] py-[9px] rounded-lg text-[13.5px] text-white/50 hover:text-white/[0.85] hover:bg-white/[0.06] transition-all"
+          >
+            <LogoutIcon />
+            Logout
+          </button>
+        </div>
       </div>
     </div>
   );
 
   return (
-    <div className="flex h-screen bg-[#f5f6fa]">
+    <div className="flex h-screen bg-bg">
       {/* Desktop sidebar */}
-      <aside className="hidden md:flex flex-col w-[220px] shrink-0">
+      <aside className="hidden md:flex flex-col w-[220px] shrink-0 fixed top-0 left-0 bottom-0 z-10">
         {sidebarShell()}
       </aside>
 
@@ -314,45 +348,41 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       )}
 
       {/* Main content */}
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex-1 flex flex-col overflow-hidden md:ml-[220px]">
         {/* Top bar */}
-        <header className="bg-white border-b border-[#e0e0e0] shadow-[0_2px_8px_rgba(0,0,0,0.04)] px-[16px] md:px-[32px] lg:px-[53px] h-[60px] flex items-center justify-between shrink-0">
-          {/* Left: mobile menu + analytics badge */}
+        <header className="bg-white border-b border-surface-border px-4 md:px-8 h-14 flex items-center justify-between shrink-0 sticky top-0 z-9">
+          {/* Left: mobile menu + page title */}
           <div className="flex items-center gap-3">
             <button
               onClick={() => setMobileOpen(true)}
-              className="md:hidden p-2 -ml-2 rounded-lg hover:bg-gray-100 transition-colors"
+              className="md:hidden p-2 -ml-2 rounded-lg hover:bg-surface-2 transition-colors"
               aria-label="Open menu"
             >
-              <svg className="w-5 h-5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-5 h-5 text-text-secondary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
               </svg>
             </button>
 
-            <span className="hidden md:inline-flex items-center px-3 py-1 bg-[#e9f4fb] text-brand rounded-full text-xs font-medium">
-              Analysis
-            </span>
+            <h1 className="font-display text-xl font-bold text-text-primary">{currentTitle}</h1>
           </div>
 
-          {/* Right: AI button + divider + user */}
+          {/* Right: AI button + user */}
           <div className="flex items-center gap-4">
-            <button className="hidden sm:inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium text-white bg-gradient-to-r from-[#2299e8] to-[#8a2de7] hover:opacity-90 transition-all cursor-pointer">
+            <button className="hidden sm:inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[13px] font-medium text-white bg-accent hover:opacity-90 transition-opacity">
               <SparklesIcon />
               Activate AI Assistant
             </button>
 
-            <div className="hidden sm:block w-px h-8 bg-gray-200" />
-
-            <div className="flex items-center gap-3 bg-[#f5f6fa] border border-[#e0e0e0] rounded-lg px-3 py-1.5">
-              <div className="w-9 h-9 rounded-full bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center text-white text-sm font-semibold shrink-0">
-                {user ? user.email.charAt(0).toUpperCase() : 'A'}
+            <div className="flex items-center gap-2 bg-surface-2 rounded-full py-1.5 pl-1.5 pr-3 cursor-pointer">
+              <div className="w-7 h-7 rounded-full bg-gradient-to-br from-[#667eea] to-[#764ba2] flex items-center justify-center text-white text-[11px] font-semibold shrink-0">
+                {user ? getInitials(user.email) : 'A'}
               </div>
               {user && (
                 <div className="hidden sm:flex flex-col leading-tight">
-                  <span className="text-sm font-semibold text-[#202224] truncate max-w-[140px]">
-                    {user.email}
+                  <span className="text-[12.5px] font-medium text-text-primary truncate max-w-[140px]">
+                    {user.email.split('@')[0]}
                   </span>
-                  <span className="text-xs text-[#606060]">{capitalize(user.role)}</span>
+                  <span className="text-[11px] text-text-muted">{capitalize(user.role)}</span>
                 </div>
               )}
             </div>
@@ -360,7 +390,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
         </header>
 
         {/* Page content */}
-        <main className="flex-1 overflow-y-auto p-[16px] md:p-[24px] lg:p-[32px]">
+        <main className="flex-1 overflow-y-auto p-4 md:p-7 lg:p-8">
           {children}
         </main>
       </div>

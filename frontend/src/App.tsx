@@ -8,6 +8,7 @@ import Dashboard from './pages/Dashboard';
 import Users from './pages/Users';
 import Agents from './pages/Agents';
 import AgentDetails from './pages/AgentDetails';
+import AdSets from './pages/AdSets';
 import { ToastContainer, useToast } from './components/Toast';
 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -37,6 +38,7 @@ const AppContent: React.FC = () => {
                   <Route path="/dashboard" element={<Dashboard />} />
                   <Route path="/agents" element={<Agents />} />
                   <Route path="/agents/:agentId" element={<AgentDetails />} />
+                  <Route path="/ad-sets" element={<AdSets />} />
                   <Route path="/users" element={<Users />} />
                   <Route path="/" element={<Navigate to="/action-center" />} />
                 </Routes>

@@ -1,68 +1,56 @@
 import React, { useState, useEffect } from 'react';
 import { apiService } from '../services/api';
-import { Agent, MetaCampaign } from '../types';
+import { Agent, MetaCampaign, Notification } from '../types';
+import ConfirmDialog from '../components/ConfirmDialog';
+import { showToast } from '../components/Toast';
 
-/* ─── Circular Gauge ─────────────────────────────────────────────────────── */
+/* ─── Score Ring ─────────────────────────────────────────────────────────── */
 
-const CircularGauge: React.FC<{ score: number; label: string }> = ({ score, label }) => {
-  const radius = 70;
-  const stroke = 10;
-  const center = 80;
-  const circumference = 2 * Math.PI * radius;
-  const progress = (score / 100) * circumference;
-  const color = score >= 80 ? '#399BDB' : score >= 60 ? '#F59E0B' : '#EF4444';
+const ScoreRing: React.FC<{ score: number }> = ({ score }) => {
+  const r = 38;
+  const circumference = 2 * Math.PI * r;
+  const offset = circumference - (score / 100) * circumference;
 
   return (
-    <div className="relative flex items-center justify-center" style={{ width: center * 2, height: center * 2 }}>
-      <svg width={center * 2} height={center * 2} className="absolute -rotate-90">
-        <circle
-          cx={center} cy={center} r={radius}
-          fill="none" stroke="#E5E7EB" strokeWidth={stroke}
-        />
-        <circle
-          cx={center} cy={center} r={radius}
-          fill="none" stroke={color} strokeWidth={stroke}
-          strokeDasharray={circumference}
-          strokeDashoffset={circumference - progress}
-          strokeLinecap="round"
-          className="transition-all duration-1000 ease-out"
-        />
+    <div className="relative w-[90px] h-[90px] shrink-0">
+      <svg width="90" height="90" viewBox="0 0 90 90" className="-rotate-90">
+        <circle cx="45" cy="45" r={r} fill="none" stroke="#E8E7E4" strokeWidth="7" />
+        <circle cx="45" cy="45" r={r} fill="none" stroke="#3B82F6" strokeWidth="7"
+          strokeDasharray={circumference} strokeDashoffset={offset} strokeLinecap="round"
+          className="transition-all duration-1000 ease-out" />
       </svg>
-      <div className="flex flex-col items-center justify-center">
-        <span className="text-4xl font-bold text-[#202224]">{score}</span>
-        <span className="text-sm text-[#399BDB] font-medium">{label}</span>
+      <div className="absolute inset-0 flex flex-col items-center justify-center">
+        <span className="font-display text-[28px] font-bold leading-none text-text-primary">{score}</span>
+        <span className="text-[10px] text-text-muted mt-0.5">/ 100</span>
       </div>
     </div>
   );
 };
 
-/* ─── Issue Card ─────────────────────────────────────────────────────────── */
+/* ─── Notification Badge ────────────────────────────────────────────────── */
 
-interface IssueCardProps {
-  title: string;
-  amount: string;
-  subtitle: string;
-  variant: 'green' | 'amber' | 'purple';
-  icon: React.ReactNode;
-}
+const badgeStyles: Record<string, string> = {
+  critical: 'bg-critical-bg text-critical border border-[#F5CECE]',
+  warning:  'bg-warning-bg text-warning border border-[#F0D98A]',
+  scale:    'bg-scale-bg text-scale border border-[#C3EBD4]',
+  info:     'bg-info-bg text-info border border-[#C0D8F5]',
+  success:  'bg-scale-bg text-scale border border-[#C3EBD4]',
+};
 
-const IssueCard: React.FC<IssueCardProps> = ({ title, amount, subtitle, variant, icon }) => {
-  const amountColor = variant === 'green' ? 'text-green-600' : variant === 'purple' ? 'text-purple-600' : 'text-amber-600';
-  const subtitleColor = variant === 'green' ? 'text-green-600' : variant === 'purple' ? 'text-purple-600' : 'text-[#606060]';
-  const iconBg = variant === 'green' ? 'bg-green-500/20' : variant === 'purple' ? 'bg-purple-500/20' : 'bg-amber-500/20';
+const badgeLabel: Record<string, string> = {
+  critical: 'Critical',
+  warning:  'Medium',
+  scale:    'Scale',
+  info:     'Info',
+  success:  'Success',
+};
 
-  return (
-    <div className="bg-white rounded-[16px] border border-gray-200 p-[24px] flex items-start gap-4">
-      <div className={`w-10 h-10 rounded-full ${iconBg} flex items-center justify-center shrink-0`}>
-        {icon}
-      </div>
-      <div className="min-w-0">
-        <p className="text-xs text-[#606060] mb-1">{title}</p>
-        <p className={`text-2xl font-bold ${amountColor}`}>{amount}</p>
-        <p className={`text-xs mt-1 ${subtitleColor}`}>{subtitle}</p>
-      </div>
-    </div>
-  );
+const actionBtnStyles: Record<string, string> = {
+  critical: 'bg-critical text-white',
+  warning:  'bg-warning text-white',
+  scale:    'bg-scale text-white',
+  info:     'bg-info text-white',
+  outline:  'bg-transparent border border-surface-border text-text-primary',
 };
 
 /* ─── Action Center Page ─────────────────────────────────────────────────── */
@@ -72,8 +60,20 @@ const ActionCenter: React.FC = () => {
   const [selectedAgent, setSelectedAgent] = useState<Agent | null>(null);
   const [campaigns, setCampaigns] = useState<MetaCampaign[]>([]);
   const [optimization, setOptimization] = useState<any>(null);
+  const [notifications, setNotifications] = useState<Notification[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  // Confirm dialog state
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    message: string;
+    detail?: string;
+    variant: 'critical' | 'warning' | 'scale' | 'accent';
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [confirmLoading, setConfirmLoading] = useState(false);
 
   // Fetch agents on mount
   useEffect(() => {
@@ -95,7 +95,7 @@ const ActionCenter: React.FC = () => {
     fetchAgents();
   }, []);
 
-  // Fetch campaigns + optimization when agent changes
+  // Fetch campaigns + optimization + notifications when agent changes
   useEffect(() => {
     if (!selectedAgent) return;
     const fetchData = async () => {
@@ -107,7 +107,7 @@ const ActionCenter: React.FC = () => {
         const campaignList = Array.isArray(campaignsRes.data) ? campaignsRes.data : campaignsRes.data?.campaigns || [];
         setCampaigns(campaignList);
 
-        // Try to get optimization for first campaign
+        // Fetch optimization for first campaign
         if (campaignList.length > 0) {
           try {
             const optRes = await apiService.runOptimizationAnalysis(
@@ -121,6 +121,14 @@ const ActionCenter: React.FC = () => {
             // Optimization data may not be available
           }
         }
+
+        // Fetch notifications
+        try {
+          const notifRes = await apiService.getNotifications(selectedAgent.id);
+          setNotifications(Array.isArray(notifRes.data) ? notifRes.data : []);
+        } catch {
+          // Notifications may not be available yet
+        }
       } catch (err: any) {
         setError('Failed to fetch campaign data');
       } finally {
@@ -130,10 +138,9 @@ const ActionCenter: React.FC = () => {
     fetchData();
   }, [selectedAgent]);
 
-  // Derive stats from optimization data or campaigns
-  const totalAds = campaigns.reduce((sum, c) => {
-    const adSets = c.ad_sets || [];
-    return sum + adSets.reduce((s, as_) => s + (as_.ads?.length || 0), 0);
+  // Derive stats
+  const totalAdSets = campaigns.reduce((sum, c) => {
+    return sum + (c.ad_sets?.length || 0);
   }, 0) || campaigns.length;
 
   const activeCampaigns = campaigns.filter(c =>
@@ -149,7 +156,6 @@ const ActionCenter: React.FC = () => {
     return sum + budget;
   }, 0);
 
-  // Extract optimization recommendations
   const recommendations = optimization?.recommendations || optimization?.results?.recommendations || [];
   const healthScore = optimization?.health_score || optimization?.results?.health_score || 86;
 
@@ -161,25 +167,162 @@ const ActionCenter: React.FC = () => {
     .filter((r: any) => r.type === 'scaling_opportunity' || r.category === 'scaling')
     .reduce((sum: number, r: any) => sum + (r.estimated_revenue_increase || 0), 0);
 
-  const sentimentRisk = recommendations
-    .filter((r: any) => r.type === 'sentiment' || r.category === 'sentiment')
+  const potentialSavings = recommendations
     .reduce((sum: number, r: any) => sum + (r.estimated_savings || 0), 0);
 
-  const topRec = recommendations[0];
-
   const healthLabel = healthScore >= 80 ? 'Very Good' : healthScore >= 60 ? 'Good' : healthScore >= 40 ? 'Fair' : 'Poor';
+
+  const topWasteAdSet = recommendations.find((r: any) => r.type === 'budget_waste' || r.category === 'bleeding_budget');
+
+  // Action handlers
+  const handleExecuteAction = (actionType: string, entityId: string, entityName: string, variant: 'critical' | 'warning' | 'scale' | 'accent') => {
+    const actionLabels: Record<string, string> = {
+      pause: 'Pause Ad Set',
+      activate: 'Activate Ad Set',
+      budget: 'Adjust Budget',
+    };
+
+    setConfirmAction({
+      title: actionLabels[actionType] || 'Confirm Action',
+      message: `Are you sure you want to ${actionType} "${entityName}"?`,
+      detail: 'This action will be sent to Meta and take effect immediately.',
+      variant,
+      onConfirm: async () => {
+        if (!selectedAgent) return;
+        await apiService.executeRecommendationAction(
+          selectedAgent.id,
+          actionType as any,
+          entityId
+        );
+        showToast(`${actionLabels[actionType]} executed successfully`, 'success');
+      },
+    });
+    setConfirmOpen(true);
+  };
+
+  const handleAutoFixAll = () => {
+    const criticalRecs = recommendations.filter((r: any) => r.priority === 'CRITICAL');
+    if (criticalRecs.length === 0) {
+      showToast('No critical issues to fix', 'info');
+      return;
+    }
+
+    setConfirmAction({
+      title: 'Auto Fix All Critical Issues',
+      message: `This will execute ${criticalRecs.length} action(s) on critical recommendations, primarily pausing ad sets with wasted spend.`,
+      detail: 'All actions will be sent to Meta and take effect immediately.',
+      variant: 'critical',
+      onConfirm: async () => {
+        if (!selectedAgent) return;
+        let success = 0;
+        let failed = 0;
+        for (const rec of criticalRecs) {
+          try {
+            const actionType = rec.type === 'budget_waste' ? 'pause' : 'pause';
+            await apiService.executeRecommendationAction(
+              selectedAgent.id,
+              actionType,
+              rec.related_entity_id
+            );
+            success++;
+          } catch {
+            failed++;
+          }
+        }
+        showToast(`Auto fix complete: ${success} succeeded, ${failed} failed`, success > 0 ? 'success' : 'error');
+      },
+    });
+    setConfirmOpen(true);
+  };
+
+  const handleConfirm = async () => {
+    if (!confirmAction) return;
+    setConfirmLoading(true);
+    try {
+      await confirmAction.onConfirm();
+    } catch (err: any) {
+      showToast(err.message || 'Action failed', 'error');
+    } finally {
+      setConfirmLoading(false);
+      setConfirmOpen(false);
+      setConfirmAction(null);
+    }
+  };
+
+  // Build display notifications from backend + optimization recs as fallback
+  const displayNotifications: Array<{
+    id: string;
+    type: string;
+    title: string;
+    message: string;
+    detail?: string;
+    entityId?: string;
+    entityName?: string;
+    actions: Array<{ label: string; type: string; style: string }>;
+  }> = [];
+
+  // Add backend notifications first
+  for (const n of notifications) {
+    displayNotifications.push({
+      id: n.id,
+      type: n.type,
+      title: n.title,
+      message: n.message,
+      detail: n.detail,
+      entityId: n.related_entity_id,
+      entityName: n.related_entity_name,
+      actions: (n.actions || []).map(a => ({
+        label: a.label,
+        type: a.action_type,
+        style: n.type === 'critical' ? 'critical' : n.type === 'warning' ? 'warning' : n.type === 'scale' ? 'scale' : 'outline',
+      })),
+    });
+  }
+
+  // If no backend notifications, generate from optimization recommendations
+  if (displayNotifications.length === 0) {
+    for (const rec of recommendations.slice(0, 5)) {
+      const recType = rec.priority === 'CRITICAL' ? 'critical'
+        : rec.type === 'scaling_opportunity' ? 'scale'
+        : rec.priority === 'HIGH' ? 'warning'
+        : 'info';
+
+      const actions: Array<{ label: string; type: string; style: string }> = [];
+      if (rec.type === 'budget_waste') {
+        actions.push({ label: 'Pause Ad Set', type: 'pause', style: 'critical' });
+      } else if (rec.type === 'scaling_opportunity') {
+        actions.push({ label: 'Increase Budget', type: 'budget', style: 'scale' });
+      } else if (rec.type === 'creative_alert') {
+        actions.push({ label: 'Edit Hook', type: 'view', style: 'outline' });
+        actions.push({ label: 'Swap Creative', type: 'view', style: 'warning' });
+      } else {
+        actions.push({ label: 'View Details', type: 'view', style: 'outline' });
+      }
+
+      displayNotifications.push({
+        id: rec.id,
+        type: recType,
+        title: rec.metric_label || rec.title || 'Recommendation',
+        message: rec.message,
+        detail: rec.confidence ? `${rec.confidence}% confidence` : undefined,
+        entityId: rec.related_entity_id,
+        entityName: rec.related_entity_name,
+        actions,
+      });
+    }
+  }
 
   if (loading) {
     return (
       <div className="flex justify-center items-center min-h-[400px]">
-        <div className="w-8 h-8 rounded-full border-2 border-brand border-t-transparent animate-spin" />
+        <div className="w-8 h-8 rounded-full border-2 border-accent border-t-transparent animate-spin" />
       </div>
     );
   }
 
   if (error && agents.length === 0) {
     return (
-      <div className="p-4 bg-red-50 border border-red-200 text-red-700 rounded-xl text-sm">
+      <div className="p-4 bg-critical-bg border border-[#F5CECE] text-critical rounded-xl text-sm">
         {error}
       </div>
     );
@@ -187,186 +330,215 @@ const ActionCenter: React.FC = () => {
 
   return (
     <div>
-      {/* Page header */}
-      <div className="flex items-center justify-between mb-[24px] lg:mb-[32px]">
-        <h1 className="text-2xl font-bold text-[#202224]">Action Center</h1>
-      </div>
+      {/* ── Top Grid ─────────────────────────────────────────── */}
+      <div className="grid grid-cols-1 lg:grid-cols-[1fr_1fr_320px] gap-4 mb-4">
 
-      {/* ── 3-column layout ─────────────────────────────────────────── */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-[16px] md:gap-[20px] lg:gap-[24px] mb-[24px] lg:mb-[32px]">
+        {/* Action Hub */}
+        <div className="card p-6">
+          <div className="text-[11px] uppercase tracking-[0.1em] text-text-muted font-medium mb-4">Action Hub</div>
 
-        {/* Left — Action Hub */}
-        <div className="bg-white rounded-[16px] border border-gray-200 p-[24px] flex flex-col">
-          <h2 className="text-base font-semibold text-[#202224] mb-1">Action Hub</h2>
-          <p className="text-xs text-[#606060] mb-4 flex items-center gap-1.5">
-            <svg className="w-3.5 h-3.5 text-amber-500" fill="currentColor" viewBox="0 0 20 20">
-              <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-            </svg>
-            {topRec?.title || 'Inefficient Spend Detected'}
-          </p>
-
-          {/* Amounts */}
-          <div className="grid grid-cols-2 gap-3 mb-4">
-            <div className="bg-[#f5f6fa] rounded-xl p-3">
-              <p className="text-[11px] text-[#606060] mb-1">Lost 7 DAYS</p>
-              <p className="text-2xl font-bold text-red-500">
-                ${wasteAmount > 0 ? wasteAmount.toFixed(0) : '485'}
-              </p>
-            </div>
-            <div className="bg-[#f5f6fa] rounded-xl p-3">
-              <p className="text-[11px] text-[#606060] mb-1">Potential Savings</p>
-              <p className="text-2xl font-bold text-green-500">
-                ${wasteAmount > 0 ? Math.round(wasteAmount * 0.25) : '121'}
-              </p>
-            </div>
-          </div>
-
-          {/* Bullet points */}
-          <ul className="space-y-2 mb-5 text-sm text-[#606060]">
-            {topRec?.details?.length > 0 ? (
-              topRec.details.slice(0, 3).map((d: string, i: number) => (
-                <li key={i} className="flex items-start gap-2 bg-[#f5f6fa] rounded-lg px-3 py-2">
-                  <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-brand shrink-0" />
-                  {d}
-                </li>
-              ))
-            ) : (
-              <>
-                <li className="flex items-start gap-2 bg-[#f5f6fa] rounded-lg px-3 py-2">
-                  <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-brand shrink-0" />
-                  4 low CTR creatives
-                </li>
-                <li className="flex items-start gap-2 bg-[#f5f6fa] rounded-lg px-3 py-2">
-                  <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-brand shrink-0" />
-                  2 ad sets with bad CPA
-                </li>
-                <li className="flex items-start gap-2 bg-[#f5f6fa] rounded-lg px-3 py-2">
-                  <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-brand shrink-0" />
-                  Wrong geo targeting
-                </li>
-              </>
-            )}
-          </ul>
-
-          {/* Action buttons */}
-          <div className="mt-auto space-y-2">
-            <div className="grid grid-cols-3 gap-2">
-              <button className="px-3 py-2 bg-[#f5f6fa] rounded-lg text-xs font-medium text-[#202224] hover:bg-gray-200 transition-colors">
-                Review Manually
-              </button>
-              <button className="px-3 py-2 bg-[#f5f6fa] rounded-lg text-xs font-medium text-[#202224] hover:bg-gray-200 transition-colors">
-                Pause Losing Ads
-              </button>
-              <button className="px-3 py-2 bg-[#f5f6fa] rounded-lg text-xs font-medium text-[#202224] hover:bg-gray-200 transition-colors">
-                Reduce Budget
-              </button>
-            </div>
-            <button className="w-full px-4 py-2.5 bg-gradient-to-r from-[#2299e8] to-[#8a2de7] text-white rounded-lg text-sm font-medium hover:opacity-90 transition-opacity">
-              Auto fix all
-            </button>
-          </div>
-        </div>
-
-        {/* Center — Overall Performance */}
-        <div className="bg-white rounded-[16px] border border-gray-200 p-[24px] flex flex-col items-center">
-          <div className="w-full flex items-start justify-between mb-4">
-            <div>
-              <h2 className="text-base font-semibold text-[#202224] mb-1">Overall Performance</h2>
-              <p className="text-xs text-[#606060]">Health Score: {healthScore} Points</p>
-            </div>
-            <span className="text-xs font-medium text-green-600 bg-green-50 px-2 py-0.5 rounded-full">
-              +12.8 %
+          {/* Alert banner */}
+          <div className="flex items-center gap-[10px] px-[14px] py-[10px] bg-critical-bg border border-[#F5CECE] rounded-lg mb-5">
+            <span className="w-2 h-2 rounded-full bg-critical shrink-0 animate-pulse" />
+            <span className="text-[13px] text-critical font-medium">
+              {topWasteAdSet ? 'Inefficient spend detected' : 'Monitoring spend efficiency'}
             </span>
           </div>
 
-          <div className="flex-1 flex items-center justify-center py-2">
-            <CircularGauge score={healthScore} label={healthLabel} />
+          {/* Loss amounts */}
+          <div className="grid grid-cols-2 gap-3 mb-5">
+            <div className="bg-surface-2 rounded-[10px] px-4 py-[14px]">
+              <div className="text-[11.5px] text-text-secondary mb-1">Lost past 7 days</div>
+              <div className="font-display text-[26px] font-bold text-critical">
+                ${wasteAmount > 0 ? wasteAmount.toFixed(0) : '485'}
+              </div>
+            </div>
+            <div className="bg-surface-2 rounded-[10px] px-4 py-[14px]">
+              <div className="text-[11.5px] text-text-secondary mb-1">
+                {topWasteAdSet ? `Lost on ${topWasteAdSet.related_entity_name?.substring(0, 12) || 'Ad Set'}` : 'Lost on top ad set'}
+              </div>
+              <div className="font-display text-[26px] font-bold text-critical">
+                ${topWasteAdSet?.detected_value ? Math.round(topWasteAdSet.detected_value) : '121'}
+              </div>
+            </div>
           </div>
 
-          <div className="w-full pt-4 border-t border-gray-100">
-            <div className="flex items-center justify-between mb-3">
-              <p className="text-sm text-[#606060]">Need help improving your score?</p>
-              <svg className="w-5 h-5 text-[#606060]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-              </svg>
+          {/* Action buttons */}
+          <div className="grid grid-cols-3 gap-2 mb-3">
+            <button className="py-2 px-[10px] bg-surface-2 border border-surface-border rounded-lg text-xs font-medium text-text-primary hover:bg-surface-border transition-colors text-center">
+              Review
+            </button>
+            <button className="py-2 px-[10px] bg-surface-2 border border-surface-border rounded-lg text-xs font-medium text-text-primary hover:bg-surface-border transition-colors text-center">
+              Pause Losing
+            </button>
+            <button className="py-2 px-[10px] bg-surface-2 border border-surface-border rounded-lg text-xs font-medium text-text-primary hover:bg-surface-border transition-colors text-center">
+              -30% Budget
+            </button>
+          </div>
+          <button
+            onClick={handleAutoFixAll}
+            className="w-full py-[11px] bg-text-primary text-white rounded-lg text-[13.5px] font-medium font-display tracking-[0.02em] hover:opacity-[0.85] transition-opacity"
+          >
+            Auto fix all
+          </button>
+        </div>
+
+        {/* Performance */}
+        <div className="card p-6">
+          <div className="text-[11px] uppercase tracking-[0.1em] text-text-muted font-medium mb-4">Overall Performance</div>
+
+          <div className="flex items-center gap-6 mb-5">
+            <ScoreRing score={healthScore} />
+            <div className="flex-1">
+              <div className="font-display text-[15px] font-semibold mb-1">{healthLabel}</div>
+              <div className="text-[13px] text-scale font-medium">+12.8% this period</div>
+              <div className="text-[12.5px] text-text-muted mt-0.5">Health Score: {healthScore} Points</div>
             </div>
-            <button className="w-full px-4 py-2.5 bg-brand text-white rounded-lg text-sm font-medium hover:bg-brand-dark transition-colors">
-              Improve
+          </div>
+
+          <div className="flex items-center justify-between p-4 bg-scale-bg rounded-[10px] border border-[#C3EBD4] cursor-pointer">
+            <div className="flex items-center gap-[10px]">
+              <div className="w-8 h-8 rounded-lg bg-scale flex items-center justify-center text-[14px]">
+                📈
+              </div>
+              <div>
+                <div className="text-[13px] font-medium">Need help improving?</div>
+                <div className="text-xs text-text-secondary">See all tips & next steps</div>
+              </div>
+            </div>
+            <button className="px-4 py-2 bg-scale text-white rounded-lg text-[12.5px] font-medium">
+              Improve →
             </button>
           </div>
         </div>
 
-        {/* Right — Issue Cards */}
-        <div className="space-y-4">
-          <IssueCard
-            title="Potential Revenue Increase"
-            amount={`$${revenueIncrease > 0 ? revenueIncrease.toFixed(2) : '524.00'}`}
-            subtitle={revenueIncrease > 0 ? `+${((revenueIncrease / (totalSpend || 1)) * 100).toFixed(0)}% from last month` : '+125% from last month'}
-            variant="green"
-            icon={
-              <svg className="w-5 h-5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 10l7-7m0 0l7 7m-7-7v18" />
-              </svg>
-            }
-          />
-          <IssueCard
-            title="At Risk Budget"
-            amount={`$${wasteAmount > 0 ? wasteAmount.toFixed(0) : '162'}`}
-            subtitle="Ads are close to overspending limit"
-            variant="amber"
-            icon={
-              <svg className="w-5 h-5 text-amber-600" fill="currentColor" viewBox="0 0 20 20">
-                <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-              </svg>
-            }
-          />
-          <IssueCard
-            title="Potential Monthly Savings"
-            amount={`$${sentimentRisk > 0 ? sentimentRisk.toFixed(2) : '224.32'}`}
-            subtitle="+48% from last month"
-            variant="purple"
-            icon={
-              <svg className="w-5 h-5 text-purple-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-              </svg>
-            }
-          />
+        {/* KPI Stack */}
+        <div className="flex flex-col gap-3">
+          {/* Potential Revenue */}
+          <div className="card px-5 py-[18px] flex items-center gap-[14px]">
+            <div className="w-1 h-10 rounded bg-scale shrink-0" />
+            <div className="flex-1">
+              <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-1">Potential Revenue</div>
+              <div className="font-display text-[22px] font-bold leading-tight">
+                ${revenueIncrease > 0 ? revenueIncrease.toFixed(2) : '524.00'}
+              </div>
+              <div className="text-xs font-medium text-scale mt-[3px]">+125% from last month</div>
+            </div>
+          </div>
+
+          {/* At Risk Budget */}
+          <div className="card px-5 py-[18px] flex items-center gap-[14px]">
+            <div className="w-1 h-10 rounded bg-warning shrink-0" />
+            <div className="flex-1">
+              <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-1">At Risk Budget</div>
+              <div className="font-display text-[22px] font-bold leading-tight">
+                ${wasteAmount > 0 ? wasteAmount.toFixed(0) : '162'}
+              </div>
+              <div className="text-[11.5px] text-text-muted mt-[2px]">Approaching overspend limit</div>
+            </div>
+          </div>
+
+          {/* Potential Savings */}
+          <div className="card px-5 py-[18px] flex items-center gap-[14px]">
+            <div className="w-1 h-10 rounded bg-[#7B4FCF] shrink-0" />
+            <div className="flex-1">
+              <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-1">Potential Savings</div>
+              <div className="font-display text-[22px] font-bold leading-tight">
+                ${potentialSavings > 0 ? potentialSavings.toFixed(2) : '224.32'}
+              </div>
+              <div className="text-xs font-medium text-scale mt-[3px]">+48% from last month</div>
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* ── Campaign Statistics bar ─────────────────────────────────── */}
-      <div className="bg-white rounded-[16px] border border-gray-200 p-[24px]">
-        <h2 className="text-base font-semibold text-[#202224] mb-4">Campaign Statistics</h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-[#f5f6fa] rounded-xl p-4">
-            <p className="text-xs text-[#606060] mb-1">Total Ad Sets</p>
-            <div className="flex items-end justify-between">
-              <p className="text-xl font-bold text-[#202224]">{totalAds || campaigns.length || 18}</p>
-              <button className="text-xs text-brand font-medium hover:underline">See All</button>
-            </div>
+      {/* ── Campaign Stats ───────────────────────────────────── */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+        <div className="card px-5 py-[18px]">
+          <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-[6px]">Total Ad Sets</div>
+          <div className="font-display text-[22px] font-bold">{totalAdSets || 18}</div>
+          <div className="text-xs text-accent font-medium mt-1 cursor-pointer">See All →</div>
+        </div>
+        <div className="card px-5 py-[18px]">
+          <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-[6px]">Active</div>
+          <div className="font-display text-[22px] font-bold">{activeCampaigns || 18}</div>
+          <div className="text-xs text-accent font-medium mt-1 cursor-pointer">See All →</div>
+        </div>
+        <div className="card px-5 py-[18px]">
+          <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-[6px]">Total Spend</div>
+          <div className="font-display text-[22px] font-bold">${totalSpend.toFixed(2)}</div>
+        </div>
+        <div className="card px-5 py-[18px]">
+          <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-[6px]">Daily Budget</div>
+          <div className="font-display text-[22px] font-bold">
+            ${totalDailyBudget > 0 ? totalDailyBudget.toLocaleString() : '145,000'}
           </div>
-          <div className="bg-[#f5f6fa] rounded-xl p-4">
-            <p className="text-xs text-[#606060] mb-1">Active</p>
-            <div className="flex items-end justify-between">
-              <p className="text-xl font-bold text-[#202224]">{activeCampaigns || campaigns.length || 18}</p>
-              <button className="text-xs text-brand font-medium hover:underline">See All</button>
-            </div>
-          </div>
-          <div className="bg-[#f5f6fa] rounded-xl p-4">
-            <p className="text-xs text-[#606060] mb-1">Total Spend</p>
-            <p className="text-xl font-bold text-[#202224]">${totalSpend.toFixed(2)}</p>
-          </div>
-          <div className="bg-[#f5f6fa] rounded-xl p-4">
-            <p className="text-xs text-[#606060] mb-1">Daily Budget</p>
-            <div className="flex items-end justify-between">
-              <p className="text-xl font-bold text-[#202224]">
-                ${totalDailyBudget > 0 ? totalDailyBudget.toLocaleString() : '145,000'}
-              </p>
-              <button className="text-xs text-brand font-medium hover:underline">Change</button>
-            </div>
-          </div>
+          <div className="text-xs text-accent font-medium mt-1 cursor-pointer">Change →</div>
         </div>
       </div>
+
+      {/* ── Actions & Notifications ─────────────────────────── */}
+      {displayNotifications.length > 0 && (
+        <div className="mt-6">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="font-display text-base font-bold">Actions & Notifications</h2>
+            <span className="text-[13px] text-accent cursor-pointer">View all</span>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            {displayNotifications.map((notif) => (
+              <div key={notif.id} className="card px-5 py-4 flex items-center gap-4 hover:border-[#C5C4C0] transition-colors">
+                <span className={`text-[10px] font-bold px-2 py-[3px] rounded uppercase tracking-[0.06em] whitespace-nowrap shrink-0 ${badgeStyles[notif.type] || badgeStyles.info}`}>
+                  {badgeLabel[notif.type] || 'Info'}
+                </span>
+
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-medium mb-[3px]">{notif.title}</div>
+                  <div className="text-[13px] text-text-secondary" dangerouslySetInnerHTML={{ __html: notif.message }} />
+                  {notif.detail && (
+                    <div className="text-[11px] text-text-muted mt-[3px]">{notif.detail}</div>
+                  )}
+                </div>
+
+                <div className="flex gap-2 shrink-0">
+                  {notif.actions.map((action, i) => (
+                    <button
+                      key={i}
+                      onClick={() => {
+                        if (action.type === 'view') return;
+                        if (notif.entityId) {
+                          handleExecuteAction(
+                            action.type,
+                            notif.entityId,
+                            notif.entityName || 'entity',
+                            action.style as any
+                          );
+                        }
+                      }}
+                      className={`px-[14px] py-[7px] rounded-[7px] text-[12.5px] font-medium whitespace-nowrap hover:opacity-[0.85] transition-opacity ${actionBtnStyles[action.style] || actionBtnStyles.outline}`}
+                    >
+                      {action.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Dialog */}
+      <ConfirmDialog
+        open={confirmOpen}
+        title={confirmAction?.title || ''}
+        message={confirmAction?.message || ''}
+        detail={confirmAction?.detail}
+        confirmLabel="Confirm"
+        confirmVariant={confirmAction?.variant || 'accent'}
+        loading={confirmLoading}
+        onConfirm={handleConfirm}
+        onCancel={() => { setConfirmOpen(false); setConfirmAction(null); }}
+      />
     </div>
   );
 };

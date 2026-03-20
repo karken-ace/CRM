@@ -305,6 +305,30 @@ class ApiService {
     });
   }
 
+  // Notification endpoints
+  async getNotifications(agentId?: string, isRead?: boolean): Promise<{ data: any[] }> {
+    const params: any = {};
+    if (agentId) params.agent_id = agentId;
+    if (isRead !== undefined) params.is_read = isRead;
+    return this.api.get('/api/notifications/', { params });
+  }
+
+  async createNotification(notification: any): Promise<{ data: any }> {
+    return this.api.post('/api/notifications/', notification);
+  }
+
+  async markNotificationRead(notifId: string): Promise<void> {
+    return this.api.patch(`/api/notifications/${notifId}/read`);
+  }
+
+  async markAllNotificationsRead(): Promise<void> {
+    return this.api.patch('/api/notifications/read-all');
+  }
+
+  async deleteNotification(notifId: string): Promise<void> {
+    return this.api.delete(`/api/notifications/${notifId}`);
+  }
+
   async updateAdSetBudget(
     agentId: string,
     adsetId: string,

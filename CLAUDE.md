@@ -36,6 +36,8 @@ source .venv/bin/activate
 python run.py    # Start FastAPI/Uvicorn on port 9000
 ```
 
+Note: There are no test suites, linting commands, or CI/CD pipelines configured in any service.
+
 ## Architecture
 
 ### Data Flow
@@ -43,70 +45,44 @@ python run.py    # Start FastAPI/Uvicorn on port 9000
 Meta Ads API → Agent (Python/FastAPI, port 9000) → Backend (Express, port 8000) → MongoDB → Frontend (React, port 3000)
 ```
 
-The **agent** fetches data from Meta and POSTs it to the backend `/api/ingest` route. The backend stores it and exposes aggregated data to the frontend via REST APIs. The frontend proxies all `/api/*` requests to `http://localhost:8000` (the backend). The backend proxies `/api/meta/*` requests to the agent at `http://localhost:9000`.
+The **agent** fetches data from Meta every 5 minutes and POSTs it to the backend `/api/ingest` route. The backend stores it in MongoDB and exposes aggregated data to the frontend via REST APIs. The frontend proxies all `/api/*` requests to `http://localhost:8000`. The backend proxies `/meta/*` requests to the agent at `http://localhost:9000`.
 
 ### Agent Service (`agent/app/`)
 
-- **`meta_client.py`** — Core Meta Marketing API client. All requests include `appsecret_proof` (HMAC-SHA256 of access token with app secret) for server-side auth.
-  - Campaign/AdSet/Ad CRUD and insights
-  - `get_insights_with_breakdowns()` — Platform/time breakdowns
-  - `get_platform_breakdown()` — Facebook vs Instagram CPA comparison
-  - `get_hourly_breakdown()` — Dayparting analysis
-  - `get_ad_comments()` — Data for sentiment analysis
-  - Automated rules management (`create_automated_rule`, `get_automated_rules`, etc.)
-- **`main.py`** — FastAPI app with `/meta/*` endpoints, heartbeat loop, config sync, and Meta data sync (every 5 min)
-- **`config/meta_config.json`** — Meta API credentials (app_id, app_secret, access_token, ad_account_id)
+- **`meta_client.py`** — Core Meta Marketing API client. All requests include `appsecret_proof` (HMAC-SHA256 of access token with app secret) for server-side auth. Handles campaigns, ad sets, ads, insights, breakdowns (platform/hourly), ad comments, and automated rules.
+- **`main.py`** — FastAPI app with `/meta/*` endpoints, heartbeat loop (keeps agent ONLINE in backend), config sync, and scheduled Meta data sync.
+- **`config/meta_config.json`** — Meta API credentials (app_id, app_secret, access_token, ad_account_id).
 
-### Backend Structure (`backend/src/`)
+### Backend Key Concepts
 
-**Routes** (`routes/`): auth, users, agents, ad-accounts, commands, metrics, ad-set-rules, campaign-insights, optimization-insights, meta (proxy to agent), health
+**Computed Metrics** (`utils/computedMetrics.ts`): Metrics not provided by Meta, calculated from raw data: Thumbstop Ratio (hook effectiveness), Hold Rate (video retention), Click-to-Landing Rate, Checkout Rate, Conversion Rate (uses `inline_link_clicks` not `clicks` as denominator), CPA, ROAS, Engagement Rate. Conversion priority: purchase → omni_purchase → lead → offsite_conversion.
 
-**Key Utilities** (`utils/`):
-- `computedMetrics.ts` — Thumbstop Ratio, Hold Rate, Drop-Off Rate, CPA, ROAS, and other derived metrics
-- `optimizationModules.ts` — Three modular optimization engines (see Optimization System below)
-- `campaignOptimizer.ts` — Campaign-level optimization logic
-- `sentimentAnalysis.ts` — Ad comment negative sentiment analysis
-- `ruleExecutor.ts` — Automation rules executor (PAUSE/ACTIVATE ad sets)
-- `ai.ts` — OpenAI integration for AI-generated insights
-- `security.ts` — Security utilities
+**Optimization System** (`utils/optimizationModules.ts`): Three deterministic analyzers (no LLM):
+1. **BleedingBudgetDetector** — Zero-conversion spend, CPA outliers, learning phase traps
+2. **CreativeFatigueDetector** — High frequency + declining CTR, weak hook rate, hold rate issues
+3. **ScalingOpportunitiesDetector** — Budget-restricted winners, dayparting, platform arbitrage, lookalike expansion
+
+All return `OptimizationRecommendation` objects with: `type`, `priority` (CRITICAL/HIGH/MEDIUM/LOW/OPPORTUNITY), `detected_value`, `benchmark_value`, `estimated_savings`, `estimated_revenue_increase`, `confidence` (0-100), `module`.
+
+**Rule Executor** (`utils/ruleExecutor.ts`): Evaluates user-defined automation rules against live ad set data. Supports rich operators (comparison, statistical, date/time, trend detection). Can PAUSE/ACTIVATE ad sets via Meta API.
+
+**Sentiment Analysis** (`utils/sentimentAnalysis.ts`): Keyword-cluster matching (not ML) against curated negative categories (scam, pricing, quality, service, delivery). Returns per-ad sentiment scores (-100 to 100).
+
+**AI Integration** (`utils/ai.ts`): OpenAI for generating natural-language insights and powering the AI Rule Chatbot (translates user intent to structured rules). AI is NOT used for budget/optimization decisions.
 
 **Background Tasks** (`tasks/`): Scheduled via `node-cron` for optimization analysis, metric collection, and health checks.
 
-**Models** (`models/`): User, Agent, AdAccount, Campaign, AdSet, Ad, DailyMetric, MetricSnapshot, Command, CommandResult, AdSetRule, CampaignConfig, PasswordReset
+### Frontend Key Concepts
 
-### Frontend Structure (`frontend/src/`)
+**Routing**: Default route `/` → `/action-center`. Protected routes require JWT in localStorage and are wrapped in `Layout` component. Routes: `/action-center`, `/dashboard`, `/agents`, `/agents/:agentId`, `/users`.
 
-**Pages** (`pages/`):
-- `ActionCenter.tsx` — Main landing page (default route `/action-center`), 3-column layout with Action Hub, CircularGauge, IssueCards
-- `AgentDetails.tsx` — 6-tab view: Campaigns, Ad Sets, Ads, Campaign Health, Optimization, Rules
-- `Agents.tsx` — Agent list and management
-- `Dashboard.tsx` — Overview stats
-- `Users.tsx` — User management
-- `Commands.tsx` — Command history
+**Layout** (`components/Layout.tsx`): Sidebar (220px) with workspace selector (agent picker), navigation, top bar with AI Assistant button. Page background is `bg-[#f5f6fa]`.
 
-**Key Components** (`components/`):
-- `Layout.tsx` — Sidebar (220px), workspace selector, nav, top bar with AI Assistant button
-- `UnifiedOptimizationDashboard.tsx` — Unified optimization analysis UI
-- `OptimizationInsightsDashboard.tsx` — Detailed optimization insights
-- `CampaignHealthDashboard.tsx` — Campaign performance metrics
-- `AIRuleChatbot.tsx` — AI-powered rule creation chatbot (right sidebar, w-96)
-- `CampaignRules.tsx` — Rule management UI
-- `Login.tsx` — Auth page
-- `Logo.tsx` — Brand logo
+**AgentDetails** (`pages/AgentDetails.tsx`): 6-tab view — Campaigns, Ad Sets, Ads, Campaign Health, Optimization, Rules. The AI Rule Chatbot opens as a right sidebar (`w-96`), and the page content shifts left with `pr-96`.
 
-**Services** (`services/api.ts`): Axios client with JWT auth interceptors and auto-refresh on 401.
+**Services** (`services/api.ts`): Axios client with JWT auth interceptors. Auto-refreshes access token on 401 responses.
 
-**Contexts**: `ThemeContext.tsx` (light-only), `WorkspaceContext.tsx` (agent selection, wraps protected routes)
-
-### Optimization System
-
-Three-module engine in `optimizationModules.ts`:
-
-1. **Bleeding Budget Detector** — Zero-conversion spend, CPA outliers, learning phase traps
-2. **Creative Fatigue Detector** — High frequency + declining CTR, weak hook rate, hold rate/drop-off issues
-3. **Scaling Opportunities Detector** — Budget-restricted winners, dayparting, platform arbitrage, lookalike expansion
-
-All recommendations follow `OptimizationRecommendation` interface: `priority` (CRITICAL/HIGH/MEDIUM/LOW/OPPORTUNITY), `detected_value`, `benchmark_value`, `estimated_savings`, `estimated_revenue_increase`, `confidence`.
+**Theme**: Light-only. No `dark:` classes. Semantic Tailwind tokens in `tailwind.config.js`: `bg-brand` (#399BDB), `bg-brand-light` (#E9F4FB), `bg-brand-dark` (#2A82BF).
 
 ### Authentication
 
@@ -135,13 +111,7 @@ Agent config loaded from `agent/config/meta_config.json`: Meta app credentials, 
 
 ## Documentation
 
-Extended guides and implementation docs are in `docs/`:
+Extended guides and implementation docs are in `docs/`. Key files:
 - `AI_RULE_SYSTEM.md` — AI rule creation system architecture
 - `CAMPAIGN_OPTIMIZATION_GUIDE.md` — Conversion rate optimization strategies
 - `MODULE_IMPLEMENTATION_GUIDE.md` — Optimization module implementation details
-- `OPTIMIZATION_RESEARCH_SUMMARY.md` — Research behind optimization strategies
-- `QUICK_START_OPTIMIZATION.md` — Quick start for optimization features
-- `UNIFIED_DASHBOARD_GUIDE.md` — Unified dashboard consolidation
-- `MIGRATION_GUIDE.md` — Backend migration notes
-- `IMPLEMENTATION_STATUS.md` / `IMPLEMENTATION_COMPLETE.md` — Feature completion tracking
-- `CONVERSION_RATE_OPTIMIZATION_UPDATE.md` — CRO refocus details
