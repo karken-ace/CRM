@@ -12,8 +12,8 @@ export interface ComputedMetrics {
   holdRate: number; // (video_thruplay / video_3_sec_watched) * 100
   
   // Funnel Metrics
-  dropOffRate: number; // ((clicks - landing_page_views) / clicks) * 100
-  clickToLandingRate: number; // (landing_page_views / clicks) * 100
+  checkoutRate: number; // (initiate_checkout / landing_page_views) * 100
+  clickToLandingRate: number; // (landing_page_views / outbound_clicks) * 100
   
   // Conversion Metrics
   conversionRate: number; // (conversions / clicks) * 100
@@ -96,16 +96,26 @@ export function calculateComputedMetrics(metrics: any): ComputedMetrics {
   }
   
   // Landing page metrics
-  const landingPageViews = metrics.landing_page_views 
+  const landingPageViews = metrics.landing_page_views
     ? parseInt(metrics.landing_page_views || 0)
     : getActionValue(actions, 'landing_page_view');
-  
+
+  // Link Clicks (inline_link_clicks) = what Meta Ads Manager labels "Link Clicks"
+  // These are clicks on links within the ad (on or off Facebook properties)
+  // Per Meta's 2016 update: distinct from "Clicks (All)" which includes engagement
+  const linkClicks = metrics.inline_link_clicks
+    ? parseInt(metrics.inline_link_clicks || 0)
+    : getActionValue(actions, 'link_click');
+
   const outboundClicks = metrics.outbound_clicks
     ? parseInt(metrics.outbound_clicks || 0)
     : getActionValue(actions, 'outbound_click');
   
+  // Checkout initiation
+  const initiateCheckout = getActionValue(actions, 'initiate_checkout');
+
   // Conversion metrics
-  const conversions = getActionValue(actions, 'purchase') || 
+  const conversions = getActionValue(actions, 'purchase') ||
                      getActionValue(actions, 'omni_purchase') ||
                      getActionValue(actions, 'lead') ||
                      getActionValue(actions, 'offsite_conversion');
@@ -127,11 +137,12 @@ export function calculateComputedMetrics(metrics: any): ComputedMetrics {
     holdRate: video3SecWatched > 0 ? (videoThruplay / video3SecWatched) * 100 : 0,
     
     // Funnel Metrics
-    dropOffRate: clicks > 0 ? ((clicks - landingPageViews) / clicks) * 100 : 0,
-    clickToLandingRate: clicks > 0 ? (landingPageViews / clicks) * 100 : 0,
+    checkoutRate: landingPageViews > 0 ? (initiateCheckout / landingPageViews) * 100 : 0,
+    clickToLandingRate: outboundClicks > 0 ? (landingPageViews / outboundClicks) * 100 : 0,
     
-    // Conversion Metrics
-    conversionRate: clicks > 0 ? (conversions / clicks) * 100 : 0,
+    // Conversion Metrics — use Link Clicks (inline_link_clicks) as denominator,
+    // not Clicks (All), since only link clicks can lead to a conversion
+    conversionRate: linkClicks > 0 ? (conversions / linkClicks) * 100 : 0,
     landingToConversionRate: landingPageViews > 0 ? (conversions / landingPageViews) * 100 : 0,
     
     // Cost Efficiency

@@ -49,7 +49,7 @@ def load_config():
             "app_secret": os.getenv("META_APP_SECRET"),
             "access_token": os.getenv("META_ACCESS_TOKEN"),
             "ad_account_id": os.getenv("META_AD_ACCOUNT_ID"),
-            "base_url": os.getenv("META_BASE_URL", "https://graph.facebook.com/v20.0"),
+            "base_url": os.getenv("META_BASE_URL", "https://graph.facebook.com/v22.0"),
             "timeout": int(os.getenv("META_TIMEOUT", "30"))
         },
         "agent": {

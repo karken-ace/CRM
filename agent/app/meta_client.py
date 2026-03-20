@@ -1,4 +1,6 @@
 import json
+import hmac
+import hashlib
 import requests
 import logging
 from typing import Dict, List, Optional, Any
@@ -15,7 +17,23 @@ class MetaAPIClient:
         self.access_token = self.config["meta_api"]["access_token"]
         self.ad_account_id = self.config["meta_api"]["ad_account_id"]
         self.app_id = self.config["meta_api"]["app_id"]
+        self.app_secret = self.config["meta_api"].get("app_secret", "")
         self.timeout = self.config["meta_api"]["timeout"]
+        self.appsecret_proof = self._generate_appsecret_proof()
+
+    def _generate_appsecret_proof(self) -> str:
+        """Generate appsecret_proof for Meta API requests.
+
+        Meta requires this HMAC-SHA256 hash of the access token using the app secret
+        when 'Require App Secret' is enabled in app settings.
+        """
+        if not self.app_secret:
+            return ""
+        return hmac.new(
+            self.app_secret.encode("utf-8"),
+            self.access_token.encode("utf-8"),
+            hashlib.sha256
+        ).hexdigest()
         
     def _load_config(self, config_path: str) -> Dict[str, Any]:
         """Load configuration from JSON file"""
@@ -33,11 +51,17 @@ class MetaAPIClient:
     def _make_request(self, endpoint: str, method: str = "GET", data: Optional[Dict] = None) -> Dict[str, Any]:
         """Make a request to Meta's API"""
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
+
+        # Use access_token as query param (more reliable for Meta API) + appsecret_proof
+        separator = "&" if "?" in url else "?"
+        url = f"{url}{separator}access_token={self.access_token}"
+        if self.appsecret_proof:
+            url = f"{url}&appsecret_proof={self.appsecret_proof}"
+
         headers = {
-            "Authorization": f"Bearer {self.access_token}",
             "Content-Type": "application/json"
         }
-        
+
         try:
             if method == "GET":
                 response = requests.get(url, headers=headers, timeout=self.timeout)
@@ -49,7 +73,7 @@ class MetaAPIClient:
                 response = requests.delete(url, headers=headers, timeout=self.timeout)
             else:
                 raise ValueError(f"Unsupported HTTP method: {method}")
-            
+
             response.raise_for_status()
             return response.json()
             
@@ -116,6 +140,8 @@ class MetaAPIClient:
             "limit": limit,
             "fields": fields,
         }
+        if self.appsecret_proof:
+            params["appsecret_proof"] = self.appsecret_proof
 
         try:
             response = requests.get(url, params=params, timeout=self.timeout)
@@ -182,6 +208,8 @@ class MetaAPIClient:
             "limit": limit,
             "fields": "id,name,status,effective_status,creative,created_time,updated_time"
         }
+        if self.appsecret_proof:
+            params["appsecret_proof"] = self.appsecret_proof
 
         try:
             response = requests.get(url, params=params, timeout=self.timeout)
@@ -399,14 +427,12 @@ class MetaAPIClient:
             params = {
                 "access_token": self.access_token
             }
-            headers = {
-                "Authorization": f"Bearer {self.access_token}"
-                # Don't set Content-Type, let requests set it for form data
-            }
-            
+            if self.appsecret_proof:
+                params["appsecret_proof"] = self.appsecret_proof
+
             # Use POST with form data (data parameter) instead of PUT with JSON
             # Include access_token in query params as per Meta API documentation examples
-            response = requests.post(url, headers=headers, params=params, data=data, timeout=self.timeout)
+            response = requests.post(url, params=params, data=data, timeout=self.timeout)
             response.raise_for_status()
             return response.json()
             
@@ -589,10 +615,13 @@ class MetaAPIClient:
             raise ValueError("At least one budget type (daily_budget or lifetime_budget) must be provided")
 
         try:
+            params = {"access_token": self.access_token}
+            if self.appsecret_proof:
+                params["appsecret_proof"] = self.appsecret_proof
+
             response = requests.post(
                 url,
-                headers={"Authorization": f"Bearer {self.access_token}"},
-                params={"access_token": self.access_token},
+                params=params,
                 data=data,
                 timeout=self.timeout
             )
@@ -661,6 +690,8 @@ class MetaAPIClient:
             "schedule_spec": json.dumps(schedule_spec) if isinstance(schedule_spec, dict) else schedule_spec,
             "status": status
         }
+        if self.appsecret_proof:
+            data["appsecret_proof"] = self.appsecret_proof
 
         try:
             response = requests.post(url, data=data, timeout=self.timeout)
@@ -692,6 +723,8 @@ class MetaAPIClient:
             "fields": "id,name,status,evaluation_spec,execution_spec,schedule_spec,created_time,updated_time",
             "limit": limit
         }
+        if self.appsecret_proof:
+            params["appsecret_proof"] = self.appsecret_proof
 
         try:
             response = requests.get(url, params=params, timeout=self.timeout)
@@ -705,6 +738,8 @@ class MetaAPIClient:
         """Delete an automated rule"""
         url = f"{self.base_url}/{rule_id}"
         params = {"access_token": self.access_token}
+        if self.appsecret_proof:
+            params["appsecret_proof"] = self.appsecret_proof
 
         try:
             response = requests.delete(url, params=params, timeout=self.timeout)
@@ -729,6 +764,8 @@ class MetaAPIClient:
             "access_token": self.access_token,
             "status": status
         }
+        if self.appsecret_proof:
+            data["appsecret_proof"] = self.appsecret_proof
 
         try:
             response = requests.post(url, data=data, timeout=self.timeout)
