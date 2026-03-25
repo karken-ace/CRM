@@ -60,6 +60,7 @@ const ActionCenter: React.FC = () => {
   const [selectedAgent, setSelectedAgent] = useState<Agent | null>(null);
   const [campaigns, setCampaigns] = useState<MetaCampaign[]>([]);
   const [optimization, setOptimization] = useState<any>(null);
+  const [campaignHealth, setCampaignHealth] = useState<any>(null);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -95,39 +96,54 @@ const ActionCenter: React.FC = () => {
     fetchAgents();
   }, []);
 
-  // Fetch campaigns + optimization + notifications when agent changes
+  // Fetch campaigns + optimization + health + notifications when agent changes
   useEffect(() => {
     if (!selectedAgent) return;
     const fetchData = async () => {
       setLoading(true);
       try {
-        const [campaignsRes] = await Promise.all([
-          apiService.getMetaCampaigns(selectedAgent.id),
-        ]);
-        const campaignList = Array.isArray(campaignsRes.data) ? campaignsRes.data : campaignsRes.data?.campaigns || [];
+        // Use hierarchical endpoint to get campaigns with nested ad sets
+        const campaignsRes = await apiService.getHierarchicalCampaigns(selectedAgent.id);
+        const rawData = campaignsRes.data;
+        const campaignList = rawData?.data?.campaigns || rawData?.campaigns || [];
         setCampaigns(campaignList);
 
-        // Fetch optimization for first campaign
-        if (campaignList.length > 0) {
-          try {
-            const optRes = await apiService.runOptimizationAnalysis(
+        // Find first active campaign for optimization + health
+        const activeCampaign = campaignList.find((c: any) =>
+          c.effective_status === 'ACTIVE' || c.status === 'ACTIVE'
+        ) || campaignList[0];
+
+        if (activeCampaign) {
+          // Fetch optimization, campaign health, and notifications in parallel
+          const [optRes, healthRes, notifRes] = await Promise.allSettled([
+            apiService.runOptimizationAnalysis(
               selectedAgent.id,
-              campaignList[0].id,
+              activeCampaign.id,
               ['all'],
               false
-            );
-            setOptimization(optRes.data);
-          } catch {
-            // Optimization data may not be available
-          }
-        }
+            ),
+            apiService.getCampaignHealth(selectedAgent.id, activeCampaign.id),
+            apiService.getNotifications(selectedAgent.id),
+          ]);
 
-        // Fetch notifications
-        try {
-          const notifRes = await apiService.getNotifications(selectedAgent.id);
-          setNotifications(Array.isArray(notifRes.data) ? notifRes.data : []);
-        } catch {
-          // Notifications may not be available yet
+          if (optRes.status === 'fulfilled') {
+            setOptimization(optRes.value.data);
+          }
+          if (healthRes.status === 'fulfilled') {
+            setCampaignHealth(healthRes.value.data);
+          }
+          if (notifRes.status === 'fulfilled') {
+            const notifs = notifRes.value.data;
+            setNotifications(Array.isArray(notifs) ? notifs : []);
+          }
+        } else {
+          // No campaigns — still try notifications
+          try {
+            const notifRes = await apiService.getNotifications(selectedAgent.id);
+            setNotifications(Array.isArray(notifRes.data) ? notifRes.data : []);
+          } catch {
+            // Notifications may not be available yet
+          }
         }
       } catch (err: any) {
         setError('Failed to fetch campaign data');
@@ -141,7 +157,7 @@ const ActionCenter: React.FC = () => {
   // Derive stats
   const totalAdSets = campaigns.reduce((sum, c) => {
     return sum + (c.ad_sets?.length || 0);
-  }, 0) || campaigns.length;
+  }, 0);
 
   const activeCampaigns = campaigns.filter(c =>
     c.effective_status === 'ACTIVE' || c.status === 'ACTIVE'
@@ -157,18 +173,24 @@ const ActionCenter: React.FC = () => {
   }, 0);
 
   const recommendations = optimization?.recommendations || optimization?.results?.recommendations || [];
-  const healthScore = optimization?.health_score || optimization?.results?.health_score || 86;
+  const optimizationSummary = optimization?.summary || {};
+  const healthScore = campaignHealth?.health_score ?? 0;
 
-  const wasteAmount = recommendations
-    .filter((r: any) => r.type === 'budget_waste' || r.category === 'bleeding_budget')
-    .reduce((sum: number, r: any) => sum + (r.estimated_savings || 0), 0);
+  const wasteAmount = optimizationSummary.total_estimated_savings
+    ?? recommendations
+      .filter((r: any) => r.type === 'budget_waste' || r.category === 'bleeding_budget')
+      .reduce((sum: number, r: any) => sum + (r.estimated_savings || 0), 0);
 
-  const revenueIncrease = recommendations
-    .filter((r: any) => r.type === 'scaling_opportunity' || r.category === 'scaling')
-    .reduce((sum: number, r: any) => sum + (r.estimated_revenue_increase || 0), 0);
+  const revenueIncrease = optimizationSummary.total_estimated_revenue_increase
+    ?? recommendations
+      .filter((r: any) => r.type === 'scaling_opportunity' || r.category === 'scaling')
+      .reduce((sum: number, r: any) => sum + (r.estimated_revenue_increase || 0), 0);
 
   const potentialSavings = recommendations
     .reduce((sum: number, r: any) => sum + (r.estimated_savings || 0), 0);
+
+  const criticalCount = optimizationSummary.critical_issues ?? recommendations.filter((r: any) => r.priority === 'CRITICAL').length;
+  const opportunityCount = optimizationSummary.opportunities ?? recommendations.filter((r: any) => r.priority === 'OPPORTUNITY').length;
 
   const healthLabel = healthScore >= 80 ? 'Very Good' : healthScore >= 60 ? 'Good' : healthScore >= 40 ? 'Fair' : 'Poor';
 
@@ -350,7 +372,7 @@ const ActionCenter: React.FC = () => {
             <div className="bg-surface-2 rounded-[10px] px-4 py-[14px]">
               <div className="text-[11.5px] text-text-secondary mb-1">Lost past 7 days</div>
               <div className="font-display text-[26px] font-bold text-critical">
-                ${wasteAmount > 0 ? wasteAmount.toFixed(0) : '485'}
+                ${wasteAmount.toFixed(0)}
               </div>
             </div>
             <div className="bg-surface-2 rounded-[10px] px-4 py-[14px]">
@@ -358,7 +380,7 @@ const ActionCenter: React.FC = () => {
                 {topWasteAdSet ? `Lost on ${topWasteAdSet.related_entity_name?.substring(0, 12) || 'Ad Set'}` : 'Lost on top ad set'}
               </div>
               <div className="font-display text-[26px] font-bold text-critical">
-                ${topWasteAdSet?.detected_value ? Math.round(topWasteAdSet.detected_value) : '121'}
+                ${topWasteAdSet?.detected_value ? Math.round(topWasteAdSet.detected_value) : '0'}
               </div>
             </div>
           </div>
@@ -391,8 +413,14 @@ const ActionCenter: React.FC = () => {
             <ScoreRing score={healthScore} />
             <div className="flex-1">
               <div className="font-display text-[15px] font-semibold mb-1">{healthLabel}</div>
-              <div className="text-[13px] text-scale font-medium">+12.8% this period</div>
-              <div className="text-[12.5px] text-text-muted mt-0.5">Health Score: {healthScore} Points</div>
+              {criticalCount > 0 ? (
+                <div className="text-[13px] text-critical font-medium">{criticalCount} critical issue{criticalCount === 1 ? '' : 's'}</div>
+              ) : recommendations.length > 0 ? (
+                <div className="text-[13px] text-scale font-medium">{recommendations.length} optimization{recommendations.length === 1 ? '' : 's'} found</div>
+              ) : (
+                <div className="text-[13px] text-text-muted font-medium">No issues detected</div>
+              )}
+              <div className="text-[12.5px] text-text-muted mt-0.5">Health Score: {healthScore} / 100</div>
             </div>
           </div>
 
@@ -420,9 +448,11 @@ const ActionCenter: React.FC = () => {
             <div className="flex-1">
               <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-1">Potential Revenue</div>
               <div className="font-display text-[22px] font-bold leading-tight">
-                ${revenueIncrease > 0 ? revenueIncrease.toFixed(2) : '524.00'}
+                ${revenueIncrease.toFixed(2)}
               </div>
-              <div className="text-xs font-medium text-scale mt-[3px]">+125% from last month</div>
+              {opportunityCount > 0 && (
+                <div className="text-xs font-medium text-scale mt-[3px]">{opportunityCount} scaling {opportunityCount === 1 ? 'opportunity' : 'opportunities'}</div>
+              )}
             </div>
           </div>
 
@@ -432,9 +462,13 @@ const ActionCenter: React.FC = () => {
             <div className="flex-1">
               <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-1">At Risk Budget</div>
               <div className="font-display text-[22px] font-bold leading-tight">
-                ${wasteAmount > 0 ? wasteAmount.toFixed(0) : '162'}
+                ${wasteAmount.toFixed(0)}
               </div>
-              <div className="text-[11.5px] text-text-muted mt-[2px]">Approaching overspend limit</div>
+              {criticalCount > 0 ? (
+                <div className="text-[11.5px] text-critical mt-[2px]">{criticalCount} critical {criticalCount === 1 ? 'issue' : 'issues'} found</div>
+              ) : (
+                <div className="text-[11.5px] text-text-muted mt-[2px]">No critical issues</div>
+              )}
             </div>
           </div>
 
@@ -444,9 +478,11 @@ const ActionCenter: React.FC = () => {
             <div className="flex-1">
               <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-1">Potential Savings</div>
               <div className="font-display text-[22px] font-bold leading-tight">
-                ${potentialSavings > 0 ? potentialSavings.toFixed(2) : '224.32'}
+                ${potentialSavings.toFixed(2)}
               </div>
-              <div className="text-xs font-medium text-scale mt-[3px]">+48% from last month</div>
+              {recommendations.length > 0 && (
+                <div className="text-xs font-medium text-scale mt-[3px]">{recommendations.length} recommendation{recommendations.length === 1 ? '' : 's'}</div>
+              )}
             </div>
           </div>
         </div>
@@ -456,12 +492,12 @@ const ActionCenter: React.FC = () => {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
         <div className="card px-5 py-[18px]">
           <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-[6px]">Total Ad Sets</div>
-          <div className="font-display text-[22px] font-bold">{totalAdSets || 18}</div>
+          <div className="font-display text-[22px] font-bold">{totalAdSets}</div>
           <div className="text-xs text-accent font-medium mt-1 cursor-pointer">See All →</div>
         </div>
         <div className="card px-5 py-[18px]">
           <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-[6px]">Active</div>
-          <div className="font-display text-[22px] font-bold">{activeCampaigns || 18}</div>
+          <div className="font-display text-[22px] font-bold">{activeCampaigns}</div>
           <div className="text-xs text-accent font-medium mt-1 cursor-pointer">See All →</div>
         </div>
         <div className="card px-5 py-[18px]">
@@ -471,7 +507,7 @@ const ActionCenter: React.FC = () => {
         <div className="card px-5 py-[18px]">
           <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-[6px]">Daily Budget</div>
           <div className="font-display text-[22px] font-bold">
-            ${totalDailyBudget > 0 ? totalDailyBudget.toLocaleString() : '145,000'}
+            ${totalDailyBudget.toLocaleString()}
           </div>
           <div className="text-xs text-accent font-medium mt-1 cursor-pointer">Change →</div>
         </div>
