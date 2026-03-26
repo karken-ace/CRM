@@ -1,0 +1,157 @@
+import React from 'react';
+
+export interface CreativeData {
+  id: string;
+  rank: number;
+  name: string;
+  campaignName: string;
+  adSetName: string;
+  format: 'Video' | 'Carousel' | 'Image' | 'Dynamic';
+  status: 'top' | 'fading' | 'kill' | 'new' | 'active';
+  roas: number;
+  hookRate: number | null;
+  ctr: number;
+  spend: number;
+  purchases: number;
+  frequency: number;
+  impressions: number;
+  createdTime?: string;
+  thumbnailUrl?: string;
+  trend: 'up' | 'down' | 'flat';
+}
+
+interface CreativeCardProps {
+  creative: CreativeData;
+  onAnalyze: (creative: CreativeData) => void;
+  onAction?: (action: string, creative: CreativeData) => void;
+}
+
+const badgeConfig: Record<string, { cls: string; label: string }> = {
+  top: { cls: 'bg-[rgba(110,231,183,0.22)] border-[rgba(110,231,183,0.4)] text-[#6EE7B7]', label: 'Top Performer' },
+  fading: { cls: 'bg-[rgba(245,158,11,0.22)] border-[rgba(245,158,11,0.4)] text-[#FCD34D]', label: 'Fading' },
+  kill: { cls: 'bg-[rgba(239,68,68,0.22)] border-[rgba(239,68,68,0.4)] text-[#FCA5A5]', label: 'Kill it' },
+  new: { cls: 'bg-[rgba(59,130,246,0.22)] border-[rgba(59,130,246,0.4)] text-[#93C5FD]', label: 'New' },
+  active: { cls: 'bg-[rgba(255,255,255,0.12)] border-[rgba(255,255,255,0.2)] text-[rgba(255,255,255,0.6)]', label: 'Active' },
+};
+
+const rankEmoji = ['🥇', '🥈', '🥉'];
+
+const CreativeCard: React.FC<CreativeCardProps> = ({ creative, onAnalyze, onAction }) => {
+  const c = creative;
+  const badge = badgeConfig[c.status] || badgeConfig.active;
+  const isTop = c.status === 'top';
+  const counterLabel = c.format === 'Video' ? '▶ Video' : c.format === 'Carousel' ? '1/5' : c.format;
+  const hookDisplay = c.hookRate !== null ? `${c.hookRate.toFixed(0)}%` : '—';
+  const roasColor = c.roas >= 3 ? '#6EE7B7' : c.roas >= 2 ? '#FCD34D' : '#FCA5A5';
+
+  return (
+    <div
+      className={`rounded-2xl overflow-hidden cursor-pointer relative transition-all duration-200 hover:-translate-y-[3px] group animate-fade-up ${
+        isTop ? 'shadow-[0_0_0_2px_#6EE7B7,0_8px_28px_rgba(110,231,183,0.15)]' : 'shadow-[0_4px_20px_rgba(0,0,0,0.15)]'
+      } hover:shadow-[0_12px_36px_rgba(0,0,0,0.25)]`}
+      style={{ background: '#1A1C2E' }}
+      onClick={() => onAnalyze(c)}
+    >
+      {/* Thumbnail */}
+      <div className="relative w-full overflow-hidden bg-[#0f0f1a]" style={{ aspectRatio: '3/2' }}>
+        {c.thumbnailUrl ? (
+          <img src={c.thumbnailUrl} alt={c.name} loading="lazy" className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04]" />
+        ) : (
+          <div className="w-full h-full flex items-center justify-center text-[40px] bg-gradient-to-br from-[#1A1C2E] to-[#22253A]">
+            {c.format === 'Video' ? '🎥' : c.format === 'Carousel' ? '🖼' : '📷'}
+          </div>
+        )}
+
+        {/* Counter */}
+        <div className="absolute top-[10px] left-3 z-[5] px-[9px] py-[3px] rounded-[6px] text-[12px] font-bold text-white" style={{ background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(6px)' }}>
+          {counterLabel}
+        </div>
+
+        {/* Status badge */}
+        <div className={`absolute top-[10px] right-3 z-[5] px-3 py-1 rounded-[7px] text-[11px] font-bold border ${badge.cls}`} style={{ backdropFilter: 'blur(8px)' }}>
+          {badge.label}
+        </div>
+
+        {/* Hover overlay */}
+        <div className="absolute inset-0 z-10 flex flex-col justify-end p-3 gap-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200"
+          style={{ background: 'linear-gradient(to top, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.3) 55%, transparent 100%)' }}
+        >
+          <button
+            onClick={(e) => { e.stopPropagation(); onAnalyze(c); }}
+            className="w-full py-[11px] rounded-[9px] text-white text-[13.5px] font-bold flex items-center justify-center gap-[7px] border-none cursor-pointer transition-opacity hover:opacity-[0.92]"
+            style={{ background: 'linear-gradient(90deg, #38BDF8 0%, #818CF8 50%, #A78BFA 100%)', boxShadow: '0 4px 16px rgba(99,102,241,0.4)' }}
+          >
+            ✨ AI Analyze
+          </button>
+          <div className="flex gap-[6px]">
+            <button onClick={(e) => { e.stopPropagation(); onAction?.('preview', c); }} className="flex-1 py-2 px-[6px] rounded-lg text-[rgba(255,255,255,0.85)] text-[11.5px] font-semibold flex items-center justify-center gap-[5px] cursor-pointer border transition-colors" style={{ background: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.15)' }}>
+              👁 Preview
+            </button>
+            <button onClick={(e) => { e.stopPropagation(); onAction?.('duplicate', c); }} className="flex-1 py-2 px-[6px] rounded-lg text-[rgba(255,255,255,0.85)] text-[11.5px] font-semibold flex items-center justify-center gap-[5px] cursor-pointer border transition-colors" style={{ background: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.15)' }}>
+              ⧉ Duplicate
+            </button>
+            {c.status === 'kill' ? (
+              <button onClick={(e) => { e.stopPropagation(); onAction?.('kill', c); }} className="flex-1 py-2 px-[6px] rounded-lg text-[#FCA5A5] text-[11.5px] font-semibold flex items-center justify-center gap-[5px] cursor-pointer border transition-colors hover:bg-[rgba(239,68,68,0.35)]" style={{ background: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.15)' }}>
+                ✕ Kill
+              </button>
+            ) : (
+              <button onClick={(e) => { e.stopPropagation(); onAction?.('pause', c); }} className="flex-1 py-2 px-[6px] rounded-lg text-[rgba(255,255,255,0.85)] text-[11.5px] font-semibold flex items-center justify-center gap-[5px] cursor-pointer border transition-colors" style={{ background: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.15)' }}>
+                ⏸ Pause
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Body */}
+      <div className="px-4 pt-[14px] pb-4">
+        {/* Rank + title */}
+        <div className="flex items-center gap-[10px] mb-[6px]">
+          <div className={`w-8 h-8 rounded-lg shrink-0 flex items-center justify-center text-[11px] font-extrabold border ${
+            c.rank === 1 ? 'bg-[rgba(251,191,36,0.15)] border-[rgba(251,191,36,0.3)] text-[#FCD34D]'
+            : c.rank === 2 ? 'bg-[rgba(156,163,175,0.15)] border-[rgba(156,163,175,0.3)] text-[#D1D5DB]'
+            : c.rank === 3 ? 'bg-[rgba(180,120,60,0.15)] border-[rgba(180,120,60,0.3)] text-[#FDBA74]'
+            : 'bg-[#22253A] border-[rgba(255,255,255,0.1)] text-[rgba(255,255,255,0.5)]'
+          }`}>
+            {c.rank <= 3 ? rankEmoji[c.rank - 1] : `#${c.rank}`}
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="text-[14px] font-bold text-white truncate leading-[1.2]">{c.name}</div>
+            <div className="text-[11.5px] text-[rgba(255,255,255,0.35)] mt-[2px] truncate">{c.campaignName}</div>
+          </div>
+        </div>
+
+        {/* Metrics */}
+        <div className="flex flex-col mt-3">
+          <div className="flex items-center gap-[10px] py-[9px]" style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
+            <div className="w-[9px] h-[9px] rounded-full shrink-0 bg-[#A78BFA]" />
+            <div className="text-[13px] text-[rgba(255,255,255,0.55)] flex-1">Amount Spent</div>
+            <div className="text-[14px] font-bold text-white">
+              ${c.spend.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+              <span className={`text-[11px] ml-1 ${c.trend === 'up' ? 'text-[#6EE7B7]' : c.trend === 'down' ? 'text-[#FCA5A5]' : 'text-[rgba(255,255,255,0.35)]'}`}>
+                {c.trend === 'up' ? '↗' : c.trend === 'down' ? '↘' : '→'}
+              </span>
+            </div>
+          </div>
+          <div className="flex items-center gap-[10px] py-[9px]" style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
+            <div className="w-[9px] h-[9px] rounded-full shrink-0 bg-[#60A5FA]" />
+            <div className="text-[13px] text-[rgba(255,255,255,0.55)] flex-1">Purchases</div>
+            <div className="text-[14px] font-bold text-white">{c.purchases > 0 ? c.purchases : '—'}</div>
+          </div>
+          <div className="flex items-center gap-[10px] py-[9px]" style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
+            <div className="w-[9px] h-[9px] rounded-full shrink-0 bg-[#FCD34D]" />
+            <div className="text-[13px] text-[rgba(255,255,255,0.55)] flex-1">Hook Rate</div>
+            <div className="text-[14px] font-bold text-white">{hookDisplay}</div>
+          </div>
+          <div className="flex items-center gap-[10px] py-[9px]">
+            <div className="w-[9px] h-[9px] rounded-full shrink-0 bg-[#6EE7B7]" />
+            <div className="text-[13px] text-[rgba(255,255,255,0.55)] flex-1">ROAS</div>
+            <div className="text-[14px] font-bold" style={{ color: roasColor }}>{c.roas > 0 ? `${c.roas.toFixed(1)}×` : '—'}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default CreativeCard;

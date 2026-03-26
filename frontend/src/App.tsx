@@ -16,6 +16,7 @@ import Campaigns from './pages/Campaigns';
 import Ads from './pages/Ads';
 import Audiences from './pages/Audiences';
 import PixelEvents from './pages/PixelEvents';
+import TopCreatives from './pages/TopCreatives';
 import { ToastContainer, useToast } from './components/Toast';
 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -57,6 +58,7 @@ const AppContent: React.FC = () => {
                   <Route path="/agents" element={<Agents />} />
                   <Route path="/agents/:agentId" element={<AgentDetails />} />
                   <Route path="/users" element={<Users />} />
+                  <Route path="/top-creatives" element={<TopCreatives />} />
                   <Route path="/pixel-events" element={<PixelEvents />} />
                   <Route path="/" element={<Navigate to="/action-center" />} />
                 </Routes>
