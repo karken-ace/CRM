@@ -8,7 +8,7 @@ export default {
     extend: {
       colors: {
         // New design system
-        bg: '#F5F4F1',
+        bg: '#F7F7F5',
         surface: {
           DEFAULT: '#FFFFFF',
           2: '#EFEEEB',

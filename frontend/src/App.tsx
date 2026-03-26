@@ -1,6 +1,8 @@
 import React from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { ThemeProvider } from './contexts/ThemeContext';
+import { DateRangeProvider } from './contexts/DateRangeContext';
+import { AgentProvider } from './contexts/AgentContext';
 import Layout from './components/Layout';
 import Login from './components/Login';
 import ActionCenter from './pages/ActionCenter';
@@ -9,6 +11,11 @@ import Users from './pages/Users';
 import Agents from './pages/Agents';
 import AgentDetails from './pages/AgentDetails';
 import AdSets from './pages/AdSets';
+import Performance from './pages/Performance';
+import Campaigns from './pages/Campaigns';
+import Ads from './pages/Ads';
+import Audiences from './pages/Audiences';
+import PixelEvents from './pages/PixelEvents';
 import { ToastContainer, useToast } from './components/Toast';
 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -18,7 +25,13 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
     return <Navigate to="/login" replace />;
   }
 
-  return <Layout>{children}</Layout>;
+  return (
+    <AgentProvider>
+      <DateRangeProvider>
+        <Layout>{children}</Layout>
+      </DateRangeProvider>
+    </AgentProvider>
+  );
 };
 
 const AppContent: React.FC = () => {
@@ -35,11 +48,16 @@ const AppContent: React.FC = () => {
               <ProtectedRoute>
                 <Routes>
                   <Route path="/action-center" element={<ActionCenter />} />
+                  <Route path="/performance" element={<Performance />} />
                   <Route path="/dashboard" element={<Dashboard />} />
+                  <Route path="/campaigns" element={<Campaigns />} />
+                  <Route path="/ad-sets" element={<AdSets />} />
+                  <Route path="/ads" element={<Ads />} />
+                  <Route path="/audiences" element={<Audiences />} />
                   <Route path="/agents" element={<Agents />} />
                   <Route path="/agents/:agentId" element={<AgentDetails />} />
-                  <Route path="/ad-sets" element={<AdSets />} />
                   <Route path="/users" element={<Users />} />
+                  <Route path="/pixel-events" element={<PixelEvents />} />
                   <Route path="/" element={<Navigate to="/action-center" />} />
                 </Routes>
               </ProtectedRoute>

@@ -49,8 +49,8 @@ The **agent** fetches data from Meta every 5 minutes and POSTs it to the backend
 
 ### Agent Service (`agent/app/`)
 
-- **`meta_client.py`** — Core Meta Marketing API client. All requests include `appsecret_proof` (HMAC-SHA256 of access token with app secret) for server-side auth. Handles campaigns, ad sets, ads, insights, breakdowns (platform/hourly), ad comments, and automated rules.
-- **`main.py`** — FastAPI app with `/meta/*` endpoints, heartbeat loop (keeps agent ONLINE in backend), config sync, and scheduled Meta data sync.
+- **`meta_client.py`** — Core Meta Marketing API client. All requests include `appsecret_proof` (HMAC-SHA256 of access token with app secret) for server-side auth. Handles campaigns, ad sets, ads, insights, breakdowns (platform/hourly/daily/age-gender), ad comments, automated rules, and pixel quality stats.
+- **`main.py`** — FastAPI app with `/meta/*` endpoints including breakdown analytics (`/meta/breakdowns/age-gender/`, `/meta/breakdowns/platform/`, `/meta/breakdowns/daily/`, `/meta/breakdowns/hourly/`), time comparison (`/meta/time-comparison/`), pixel quality (`/meta/pixel-quality`), heartbeat loop, config sync, and scheduled Meta data sync.
 - **`config/meta_config.json`** — Meta API credentials (app_id, app_secret, access_token, ad_account_id).
 
 ### Backend Key Concepts
@@ -74,15 +74,30 @@ All return `OptimizationRecommendation` objects with: `type`, `priority` (CRITIC
 
 ### Frontend Key Concepts
 
-**Routing**: Default route `/` → `/action-center`. Protected routes require JWT in localStorage and are wrapped in `Layout` component. Routes: `/action-center`, `/dashboard`, `/agents`, `/agents/:agentId`, `/users`.
+**Routing**: Default route `/` → `/action-center`. Protected routes require JWT in localStorage and are wrapped in `Layout` component. Routes: `/action-center`, `/performance`, `/campaigns`, `/ad-sets`, `/ads`, `/audiences`, `/agents`, `/agents/:agentId`, `/users`, `/pixel-events`, `/dashboard`.
 
-**Layout** (`components/Layout.tsx`): Sidebar (220px) with workspace selector (agent picker), navigation, top bar with AI Assistant button. Page background is `bg-[#f5f6fa]`.
+**Shared Contexts**:
+- `AgentContext` (`contexts/AgentContext.tsx`): Shared agent selection state. Provides `agents`, `selectedAgent`, `setSelectedAgent`. Used by Layout (store tag) and ActionCenter (data fetching).
+- `DateRangeContext` (`contexts/DateRangeContext.tsx`): Shared date range state. Provides `datePreset` (`today | yesterday | last_7d | last_30d | this_month`). Used by topbar (selector pills) and ActionCenter (API calls).
+
+**Layout** (`components/Layout.tsx`): White sidebar (220px) with grouped navigation (Overview, Campaigns, Creative, System), emoji icons, "Store" tag showing agent name + live status, "Ask AI" button at bottom. Frosted glass topbar with date range selector pills (center), sync status + user pill (right). AI Chat Panel toggle.
+
+**AIChatPanel** (`components/AIChatPanel.tsx`): Slide-in panel (380px, right side) with suggested prompts, message bubbles, typing indicator, and AI responses from optimization analysis API.
+
+**ActionCenter** (`pages/ActionCenter.tsx`): Main dashboard with 5 dynamic sections:
+1. **Your Numbers** — True Profit, ROAS, CPA, CTR, Pacing with real sparklines from daily breakdown API
+2. **Account Status** — 6 health cards derived from campaign/pixel data (learning phase count, policy status, pixel health)
+3. **Funnel + Creatives** — Drop-off funnel from campaign actions data, top ads with ROAS/hook rate/fatigue status
+4. **Actions Needed** — Expandable action cards from optimization recommendations with severity levels and action options
+5. **Audiences & Data Quality** — Ad set audiences with ROAS, age/gender breakdown, pixel event quality
+
+**Creative Status Logic**: Strong (ROAS > 2.5×, freq < 3), New (< 3 days), Fading (freq > 3), Kill it (ROAS < 1.5×, freq > 4).
 
 **AgentDetails** (`pages/AgentDetails.tsx`): 6-tab view — Campaigns, Ad Sets, Ads, Campaign Health, Optimization, Rules. The AI Rule Chatbot opens as a right sidebar (`w-96`), and the page content shifts left with `pr-96`.
 
-**Services** (`services/api.ts`): Axios client with JWT auth interceptors. Auto-refreshes access token on 401 responses.
+**Services** (`services/api.ts`): Axios client with JWT auth interceptors. Auto-refreshes access token on 401 responses. Includes breakdown analytics methods (`getAgeGenderBreakdown`, `getDailyBreakdown`, `getPlatformBreakdown`, `getTimeComparison`, `getPixelQuality`).
 
-**Theme**: Light-only. No `dark:` classes. Semantic Tailwind tokens in `tailwind.config.js`: `bg-brand` (#399BDB), `bg-brand-light` (#E9F4FB), `bg-brand-dark` (#2A82BF).
+**Theme**: Light-only. No `dark:` classes. Fonts: DM Sans (body), Syne (display). Colors: `bg` (#F7F7F5), `text-primary` (#1A1A18), `critical` (#D63030), `warning` (#C47B00), `scale` (#1A7A4A), `info` (#1A5FA0), `accent` (#3B5BDB).
 
 ### Authentication
 

@@ -252,26 +252,24 @@ class MetaAPIClient:
         # Use nested fields to get campaigns with their ad sets and ads in a single call
         # Enhanced field list for optimization modules
         # Added: video metrics, landing page metrics, action_values for ROAS
+        # Enhanced field list with video_3_sec_watched_actions and video_thruplay_watched_actions
+        # for hook rate and hold rate calculations
+        insight_fields = (
+            "spend,impressions,clicks,ctr,cpc,cpm,reach,frequency,"
+            "actions,action_values,cost_per_action_type,"
+            "video_3_sec_watched_actions,video_thruplay_watched_actions,"
+            "video_30_sec_watched_actions,video_p25_watched_actions,video_p50_watched_actions,"
+            "video_p75_watched_actions,video_p100_watched_actions,"
+            "inline_link_clicks,outbound_clicks,landing_page_views"
+        )
         fields = (
-            "id,name,status,objective,created_time,updated_time,daily_budget,lifetime_budget,"
-            "insights{spend,impressions,clicks,ctr,cpc,cpm,reach,frequency,"
-            "actions,action_values,cost_per_action_type,"
-            "video_30_sec_watched_actions,video_p25_watched_actions,video_p50_watched_actions,"
-            "video_p75_watched_actions,video_p100_watched_actions,"
-            "inline_link_clicks,outbound_clicks,landing_page_views},"
-            "adsets{id,name,status,effective_status,daily_budget,lifetime_budget,optimization_goal,created_time,updated_time,"
-            "targeting,bid_strategy,pacing_type,"
-            "insights{spend,impressions,clicks,ctr,cpc,cpm,reach,frequency,"
-            "actions,action_values,cost_per_action_type,"
-            "video_30_sec_watched_actions,video_p25_watched_actions,video_p50_watched_actions,"
-            "video_p75_watched_actions,video_p100_watched_actions,"
-            "inline_link_clicks,outbound_clicks,landing_page_views},"
-            "ads{id,name,status,effective_status,creative{id,name,object_story_spec,asset_feed_spec},created_time,updated_time,"
-            "insights{spend,impressions,clicks,ctr,cpc,cpm,reach,frequency,"
-            "actions,action_values,cost_per_action_type,"
-            "video_30_sec_watched_actions,video_p25_watched_actions,video_p50_watched_actions,"
-            "video_p75_watched_actions,video_p100_watched_actions,"
-            "inline_link_clicks,outbound_clicks,landing_page_views}}}"
+            f"id,name,status,objective,created_time,updated_time,daily_budget,lifetime_budget,"
+            f"insights{{{insight_fields}}},"
+            f"adsets{{id,name,status,effective_status,daily_budget,lifetime_budget,optimization_goal,created_time,updated_time,"
+            f"targeting,bid_strategy,pacing_type,"
+            f"insights{{{insight_fields}}},"
+            f"ads{{id,name,status,effective_status,creative{{id,name,object_story_spec,asset_feed_spec}},created_time,updated_time,"
+            f"insights{{{insight_fields}}}}}}}"
         )
         
         params = {
@@ -787,6 +785,91 @@ class MetaAPIClient:
         except requests.exceptions.RequestException as e:
             logger.error(f"Failed to update automated rule status: {e}")
             raise
+
+    def get_age_gender_breakdown(self, object_id: str, date_preset: str = "last_7d") -> List[Dict[str, Any]]:
+        """Get performance breakdown by age and gender
+
+        Args:
+            object_id: Campaign, AdSet, or Ad ID
+            date_preset: Date range preset
+
+        Returns:
+            List of insights broken down by age and gender
+        """
+        return self.get_insights_with_breakdowns(
+            object_id,
+            breakdowns=["age", "gender"],
+            date_preset=date_preset
+        )
+
+    def get_daily_breakdown(self, object_id: str, date_preset: str = "last_7d") -> List[Dict[str, Any]]:
+        """Get performance breakdown by day for sparkline/trend data
+
+        Args:
+            object_id: Campaign, AdSet, or Ad ID
+            date_preset: Date range preset
+
+        Returns:
+            List of daily insights sorted by date
+        """
+        return self.get_insights_with_breakdowns(
+            object_id,
+            time_increment="1",
+            date_preset=date_preset
+        )
+
+    def get_pixel_quality(self) -> Dict[str, Any]:
+        """Get pixel health and event statistics for the ad account
+
+        Fetches AdsPixel data and per-event stats using the Meta Marketing API.
+        Reference: https://developers.facebook.com/docs/marketing-api/reference/ads-pixel/
+        Reference: https://developers.facebook.com/docs/marketing-api/reference/ads-pixel/stats/
+
+        Returns:
+            Dict with pixel info and event stats
+        """
+        try:
+            # Step 1: Get pixels for the ad account
+            endpoint = f"act_{self.ad_account_id}/adspixels"
+            params = {
+                "fields": "id,name,last_fired_time,is_unavailable,enable_automatic_matching,automatic_matching_fields"
+            }
+            response = self._make_request(f"{endpoint}?{'&'.join([f'{k}={v}' for k, v in params.items()])}")
+            pixels = response.get("data", [])
+
+            if not pixels:
+                return {"pixels": [], "events": []}
+
+            pixel = pixels[0]  # Primary pixel
+            pixel_id = pixel.get("id")
+
+            # Step 2: Get event stats for the pixel (last 7 days)
+            import time as _time
+            end_time = int(_time.time())
+            start_time = end_time - (7 * 24 * 60 * 60)
+
+            stats_endpoint = f"{pixel_id}/stats"
+            stats_params = {
+                "aggregation": "event",
+                "start_time": start_time,
+                "end_time": end_time
+            }
+
+            try:
+                stats_response = self._make_request(f"{stats_endpoint}?{'&'.join([f'{k}={v}' for k, v in stats_params.items()])}")
+                event_stats = stats_response.get("data", [])
+            except Exception as e:
+                logger.warning(f"Failed to get pixel stats: {e}")
+                event_stats = []
+
+            return {
+                "pixel": pixel,
+                "events": event_stats
+            }
+
+        except Exception as e:
+            logger.error(f"Failed to get pixel quality: {e}")
+            return {"pixel": None, "events": []}
 
     def test_connection(self) -> bool:
         """Test the connection to Meta's API"""

@@ -175,11 +175,18 @@ The backend proxies these to the agent at port 9000:
 | Route | Purpose |
 |-------|---------|
 | `/meta/campaigns` | List campaigns for the ad account |
-| `/meta/campaigns/:id/adsets` | Ad sets within a campaign |
+| `/meta/campaigns/hierarchical` | Campaigns with nested ad sets and ads (supports `date_preset`) |
+| `/meta/campaigns/:id/adsets` | Ad sets within a campaign (supports `date_preset`) |
 | `/meta/campaigns/:id/ads` | Ads within a campaign |
 | `/meta/campaigns/:id/insights` | Campaign insights with breakdowns |
 | `/meta/adsets/:id/update` | Update ad set (budget, status, etc.) |
 | `/meta/ads/:id/comments` | Fetch ad comments for sentiment analysis |
+| `/meta/breakdowns/age-gender/:id` | Age/gender performance breakdown (supports `date_preset`) |
+| `/meta/breakdowns/platform/:id` | Platform performance breakdown (supports `date_preset`) |
+| `/meta/breakdowns/daily/:id` | Daily performance for sparklines (supports `date_preset`) |
+| `/meta/breakdowns/hourly/:id` | Hourly performance for dayparting (supports `date_preset`) |
+| `/meta/time-comparison/:id` | Last 7d vs 30d metrics for trend analysis |
+| `/meta/pixel-quality` | Pixel health and event quality statistics |
 | `/meta/rules` | Automated rules management |
 
 ### Agent Endpoints (`/meta/*` on port 9000)
@@ -188,3 +195,8 @@ The Python agent exposes Meta API endpoints and runs background tasks:
 - **Heartbeat loop**: Periodic ping to backend to maintain ONLINE status
 - **Config sync**: Pulls configuration updates from the backend
 - **Data sync**: Fetches Meta data every 5 minutes and POSTs to `/api/ingest`
+- **Breakdown analytics**: Age/gender, platform, daily, hourly breakdowns via `get_insights_with_breakdowns`
+- **Time comparison**: 7d vs 30d trend data via `get_time_comparison_insights`
+- **Pixel quality**: AdsPixel health and event stats via Meta Marketing API
+
+While implementing Meta API, you should reference https://developers.facebook.com/docs/ to use the correct APIs with match the style

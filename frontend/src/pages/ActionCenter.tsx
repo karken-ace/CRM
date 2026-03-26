@@ -1,257 +1,391 @@
 import React, { useState, useEffect } from 'react';
 import { apiService } from '../services/api';
-import { Agent, MetaCampaign, Notification } from '../types';
+import { MetaCampaign, Notification } from '../types';
+import { useAgent } from '../contexts/AgentContext';
+import { useDateRange } from '../contexts/DateRangeContext';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { showToast } from '../components/Toast';
 
-/* ─── Score Ring ─────────────────────────────────────────────────────────── */
+/* ─── Sparkline Component ────────────────────────────────────────────────── */
 
-const ScoreRing: React.FC<{ score: number }> = ({ score }) => {
-  const r = 38;
-  const circumference = 2 * Math.PI * r;
-  const offset = circumference - (score / 100) * circumference;
+const Sparkline: React.FC<{ data: number[]; color?: string; fill?: string; width?: number; height?: number }> = ({
+  data, color = '#16A34A', fill, width = 120, height = 26,
+}) => {
+  if (data.length < 2) return null;
+  const min = Math.min(...data);
+  const max = Math.max(...data);
+  const range = max - min || 1;
+  const points = data.map((v, i) => {
+    const x = (i / (data.length - 1)) * width;
+    const y = height - ((v - min) / range) * (height - 4) - 2;
+    return `${x},${y}`;
+  }).join(' ');
 
   return (
-    <div className="relative w-[90px] h-[90px] shrink-0">
-      <svg width="90" height="90" viewBox="0 0 90 90" className="-rotate-90">
-        <circle cx="45" cy="45" r={r} fill="none" stroke="#E8E7E4" strokeWidth="7" />
-        <circle cx="45" cy="45" r={r} fill="none" stroke="#3B82F6" strokeWidth="7"
-          strokeDasharray={circumference} strokeDashoffset={offset} strokeLinecap="round"
-          className="transition-all duration-1000 ease-out" />
-      </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center">
-        <span className="font-display text-[28px] font-bold leading-none text-text-primary">{score}</span>
-        <span className="text-[10px] text-text-muted mt-0.5">/ 100</span>
-      </div>
-    </div>
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className="overflow-visible">
+      {fill && (
+        <path d={`M${points.split(' ').map(p => p).join(' L')} L${width},${height} L0,${height}Z`} fill={fill} />
+      )}
+      <polyline points={points} fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 };
 
-/* ─── Notification Badge ────────────────────────────────────────────────── */
+/* ─── Badge / Style maps ─────────────────────────────────────────────────── */
 
-const badgeStyles: Record<string, string> = {
-  critical: 'bg-critical-bg text-critical border border-[#F5CECE]',
-  warning:  'bg-warning-bg text-warning border border-[#F0D98A]',
-  scale:    'bg-scale-bg text-scale border border-[#C3EBD4]',
-  info:     'bg-info-bg text-info border border-[#C0D8F5]',
-  success:  'bg-scale-bg text-scale border border-[#C3EBD4]',
+const sevMap: Record<string, { border: string; badge: string; badgeLabel: string; impactClass: string }> = {
+  critical: { border: 'border-l-4 border-l-[#DC2626]', badge: 'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]', badgeLabel: 'Critical', impactClass: 'bg-[#FEF2F2] text-[#DC2626]' },
+  opportunity: { border: 'border-l-4 border-l-[#16A34A]', badge: 'bg-[#F0FDF4] text-[#16A34A] border border-[#BBF7D0]', badgeLabel: 'Opportunity', impactClass: 'bg-[#F0FDF4] text-[#16A34A]' },
+  warning: { border: 'border-l-4 border-l-[#D97706]', badge: 'bg-[#FFFBEB] text-[#D97706] border border-[#FDE68A]', badgeLabel: 'Warning', impactClass: 'bg-[#FFFBEB] text-[#D97706]' },
+  info: { border: 'border-l-4 border-l-[#2563EB]', badge: 'bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE]', badgeLabel: 'Heads up', impactClass: 'bg-[#EFF6FF] text-[#2563EB]' },
 };
 
-const badgeLabel: Record<string, string> = {
-  critical: 'Critical',
-  warning:  'Medium',
-  scale:    'Scale',
-  info:     'Info',
-  success:  'Success',
-};
+function getSeverity(rec: any): string {
+  if (rec.priority === 'CRITICAL') return 'critical';
+  if (rec.type === 'scaling_opportunity' || rec.priority === 'OPPORTUNITY') return 'opportunity';
+  if (rec.priority === 'HIGH') return 'warning';
+  return 'info';
+}
 
-const actionBtnStyles: Record<string, string> = {
-  critical: 'bg-critical text-white',
-  warning:  'bg-warning text-white',
-  scale:    'bg-scale text-white',
-  info:     'bg-info text-white',
-  outline:  'bg-transparent border border-surface-border text-text-primary',
-};
+function getImpactLabel(rec: any): string {
+  if (rec.estimated_savings && rec.estimated_savings > 0) return `-$${Math.round(rec.estimated_savings)}/day`;
+  if (rec.estimated_revenue_increase && rec.estimated_revenue_increase > 0) return `+$${Math.round(rec.estimated_revenue_increase)}/day`;
+  if (rec.type === 'creative_alert') return 'Declining';
+  return 'Review';
+}
+
+/* ─── Helpers ────────────────────────────────────────────────────────────── */
+
+function getActionValue(actions: any[], actionTypes: string[]): number {
+  if (!actions || !Array.isArray(actions)) return 0;
+  for (const t of actionTypes) {
+    const found = actions.find((a: any) => a.action_type === t);
+    if (found) return parseFloat(found.value) || 0;
+  }
+  return 0;
+}
+
+/** Extract value from Meta video metric arrays like video_3_sec_watched_actions.
+ *  These are arrays of [{action_type: "video_view", value: "123"}] or just a string. */
+function getVideoMetricValue(metric: any): number {
+  if (!metric) return 0;
+  if (Array.isArray(metric)) {
+    // Sum all entries (there may be multiple action types)
+    return metric.reduce((sum: number, item: any) => sum + (parseFloat(item.value) || 0), 0);
+  }
+  if (typeof metric === 'string' || typeof metric === 'number') return parseFloat(String(metric)) || 0;
+  return 0;
+}
+
+function formatNum(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 10_000 ? 0 : 1)}K`;
+  return n.toLocaleString(undefined, { maximumFractionDigits: 0 });
+}
+
+function getCreativeStatus(ad: any): { status: string; statusClass: string; fatigue: number } {
+  const metrics = ad.performance_metrics || {};
+  const spend = parseFloat(metrics.spend || '0');
+  const freq = parseFloat(metrics.frequency || '0');
+  const ctr = parseFloat(metrics.ctr || '0');
+  const revenue = getActionValue(metrics.action_values, ['purchase', 'omni_purchase']);
+  const roas = spend > 0 && revenue > 0 ? revenue / spend : -1; // -1 means no revenue data
+  const createdDaysAgo = ad.created_time ? (Date.now() - new Date(ad.created_time).getTime()) / 86400000 : 999;
+
+  let fatigue = freq > 0 ? Math.min(5, Math.max(1, Math.round(freq))) : 1;
+
+  if (createdDaysAgo < 3) return { status: 'New', statusClass: 'bg-[#EFF6FF] text-[#2563EB]', fatigue };
+
+  // If we have ROAS data, use it for status
+  if (roas >= 0) {
+    if (roas >= 2.5 && freq < 3) return { status: 'Strong', statusClass: 'bg-[#F0FDF4] text-[#16A34A]', fatigue };
+    if (roas < 1.5 && freq > 4) return { status: 'Kill it', statusClass: 'bg-[#FEF2F2] text-[#DC2626]', fatigue };
+  }
+
+  // Fallback to CTR + frequency based status when no revenue data
+  if (freq > 4) return { status: 'Kill it', statusClass: 'bg-[#FEF2F2] text-[#DC2626]', fatigue };
+  if (freq > 3 || (ctr < 1 && spend > 50)) return { status: 'Fading', statusClass: 'bg-[#FFFBEB] text-[#D97706]', fatigue };
+  if (ctr >= 2 && freq < 3) return { status: 'Strong', statusClass: 'bg-[#F0FDF4] text-[#16A34A]', fatigue };
+
+  return { status: 'Active', statusClass: 'bg-[#F7F7F5] text-[#6B6A66]', fatigue };
+}
+
+function colorByValue(value: number, good: number, mid: number): string {
+  if (value >= good) return '#16A34A';
+  if (value >= mid) return '#D97706';
+  return '#DC2626';
+}
 
 /* ─── Action Center Page ─────────────────────────────────────────────────── */
 
 const ActionCenter: React.FC = () => {
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [selectedAgent, setSelectedAgent] = useState<Agent | null>(null);
+  const { selectedAgent } = useAgent();
+  const { datePreset } = useDateRange();
+
   const [campaigns, setCampaigns] = useState<MetaCampaign[]>([]);
   const [optimization, setOptimization] = useState<any>(null);
-  const [campaignHealth, setCampaignHealth] = useState<any>(null);
   const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [dailyData, setDailyData] = useState<any[]>([]);
+  const [ageGenderData, setAgeGenderData] = useState<any[]>([]);
+  const [pixelData, setPixelData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [expandedAction, setExpandedAction] = useState<string | null>(null);
+  const [confirmedActions, setConfirmedActions] = useState<Record<string, string>>({});
+  const [dismissedActions, setDismissedActions] = useState<Set<string>>(new Set());
 
-  // Confirm dialog state
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<{
-    title: string;
-    message: string;
-    detail?: string;
+    title: string; message: string; detail?: string;
     variant: 'critical' | 'warning' | 'scale' | 'accent';
     onConfirm: () => Promise<void>;
   } | null>(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
 
-  // Fetch agents on mount
+  // Fetch all data
   useEffect(() => {
-    const fetchAgents = async () => {
-      try {
-        const res = await apiService.getAgents();
-        const agentList = Array.isArray(res.data) ? res.data : [];
-        setAgents(agentList);
-        if (agentList.length > 0) {
-          setSelectedAgent(agentList[0]);
-        } else {
-          setLoading(false);
-        }
-      } catch (err: any) {
-        setError('Failed to fetch agents');
-        setLoading(false);
-      }
-    };
-    fetchAgents();
-  }, []);
-
-  // Fetch campaigns + optimization + health + notifications when agent changes
-  useEffect(() => {
-    if (!selectedAgent) return;
+    if (!selectedAgent) { setLoading(false); return; }
     const fetchData = async () => {
       setLoading(true);
       try {
-        // Use hierarchical endpoint to get campaigns with nested ad sets
-        const campaignsRes = await apiService.getHierarchicalCampaigns(selectedAgent.id);
+        const campaignsRes = await apiService.getHierarchicalCampaigns(selectedAgent.id, datePreset);
         const rawData = campaignsRes.data;
         const campaignList = rawData?.data?.campaigns || rawData?.campaigns || [];
         setCampaigns(campaignList);
 
-        // Find first active campaign for optimization + health
         const activeCampaign = campaignList.find((c: any) =>
           c.effective_status === 'ACTIVE' || c.status === 'ACTIVE'
         ) || campaignList[0];
 
         if (activeCampaign) {
-          // Fetch optimization, campaign health, and notifications in parallel
-          const [optRes, healthRes, notifRes] = await Promise.allSettled([
-            apiService.runOptimizationAnalysis(
-              selectedAgent.id,
-              activeCampaign.id,
-              ['all'],
-              false
-            ),
-            apiService.getCampaignHealth(selectedAgent.id, activeCampaign.id),
+          const [optRes, notifRes, dailyRes, ageRes, pixelRes] = await Promise.allSettled([
+            apiService.runOptimizationAnalysis(selectedAgent.id, activeCampaign.id, ['all'], false),
             apiService.getNotifications(selectedAgent.id),
+            apiService.getDailyBreakdown(selectedAgent.id, activeCampaign.id, datePreset),
+            apiService.getAgeGenderBreakdown(selectedAgent.id, activeCampaign.id, datePreset),
+            apiService.getPixelQuality(selectedAgent.id),
           ]);
-
-          if (optRes.status === 'fulfilled') {
-            setOptimization(optRes.value.data);
-          }
-          if (healthRes.status === 'fulfilled') {
-            setCampaignHealth(healthRes.value.data);
-          }
+          if (optRes.status === 'fulfilled') setOptimization(optRes.value.data);
           if (notifRes.status === 'fulfilled') {
             const notifs = notifRes.value.data;
             setNotifications(Array.isArray(notifs) ? notifs : []);
           }
-        } else {
-          // No campaigns — still try notifications
-          try {
-            const notifRes = await apiService.getNotifications(selectedAgent.id);
-            setNotifications(Array.isArray(notifRes.data) ? notifRes.data : []);
-          } catch {
-            // Notifications may not be available yet
+          if (dailyRes.status === 'fulfilled') {
+            const dd = dailyRes.value.data?.daily_data || [];
+            setDailyData(dd);
+          }
+          if (ageRes.status === 'fulfilled') {
+            const bd = ageRes.value.data?.breakdowns || [];
+            setAgeGenderData(bd);
+          }
+          if (pixelRes.status === 'fulfilled') {
+            setPixelData(pixelRes.value.data?.data || null);
           }
         }
-      } catch (err: any) {
-        setError('Failed to fetch campaign data');
-      } finally {
-        setLoading(false);
-      }
+      } catch { setError('Failed to fetch data'); }
+      finally { setLoading(false); }
     };
     fetchData();
-  }, [selectedAgent]);
+  }, [selectedAgent, datePreset]);
 
-  // Derive stats
-  const totalAdSets = campaigns.reduce((sum, c) => {
-    return sum + (c.ad_sets?.length || 0);
+  // ── Derived stats ──────────────────────────────────────────────
+
+  const totalSpend = campaigns.reduce((sum, c) => sum + (c.performance_metrics?.spend ? parseFloat(c.performance_metrics.spend) : 0), 0);
+  const totalRevenue = campaigns.reduce((sum, c) => {
+    return sum + getActionValue(c.performance_metrics?.action_values, ['purchase', 'omni_purchase']);
   }, 0);
-
-  const activeCampaigns = campaigns.filter(c =>
-    c.effective_status === 'ACTIVE' || c.status === 'ACTIVE'
-  ).length;
-
-  const totalSpend = campaigns.reduce((sum, c) => {
-    return sum + (c.performance_metrics?.spend ? parseFloat(c.performance_metrics.spend) : 0);
-  }, 0);
-
+  const totalImpressions = campaigns.reduce((sum, c) => sum + (c.performance_metrics?.impressions ? parseInt(c.performance_metrics.impressions) : 0), 0);
+  const totalClicks = campaigns.reduce((sum, c) => sum + (c.performance_metrics?.clicks ? parseInt(c.performance_metrics.clicks) : 0), 0);
+  // Meta returns daily_budget in cents — convert to dollars
   const totalDailyBudget = campaigns.reduce((sum, c) => {
     const budget = c.daily_budget ? parseFloat(String(c.daily_budget)) : 0;
-    return sum + budget;
+    return sum + (budget > 1000 ? budget / 100 : budget); // If > 1000, likely cents
+  }, 0);
+  const totalInlineClicks = campaigns.reduce((sum, c) => sum + (c.performance_metrics?.inline_link_clicks ? parseInt(c.performance_metrics.inline_link_clicks) : 0), 0);
+  const totalLandingViews = campaigns.reduce((sum, c) => sum + (c.performance_metrics?.landing_page_views ? parseInt(c.performance_metrics.landing_page_views) : 0), 0);
+
+  // Funnel metrics - search both standard and offsite_conversion action types
+  const purchaseTypes = ['purchase', 'omni_purchase', 'offsite_conversion.fb_pixel_purchase'];
+  const checkoutTypes = ['initiate_checkout', 'offsite_conversion.fb_pixel_initiate_checkout'];
+  const addToCartTypes = ['add_to_cart', 'offsite_conversion.fb_pixel_add_to_cart'];
+  const viewContentTypes = ['view_content', 'offsite_conversion.fb_pixel_view_content', 'landing_page_view'];
+
+  const totalPurchases = campaigns.reduce((sum, c) => sum + getActionValue(c.performance_metrics?.actions, purchaseTypes), 0);
+  const totalInitCheckout = campaigns.reduce((sum, c) => sum + getActionValue(c.performance_metrics?.actions, checkoutTypes), 0);
+  const totalAddToCart = campaigns.reduce((sum, c) => sum + getActionValue(c.performance_metrics?.actions, addToCartTypes), 0);
+  const totalViewContent = campaigns.reduce((sum, c) => {
+    // Try actions array first, fallback to landing_page_views field
+    const fromActions = getActionValue(c.performance_metrics?.actions, viewContentTypes);
+    if (fromActions > 0) return sum + fromActions;
+    return sum + (c.performance_metrics?.landing_page_views ? parseInt(c.performance_metrics.landing_page_views) : 0);
   }, 0);
 
+  const roas = totalSpend > 0 ? totalRevenue / totalSpend : 0;
+  const ctr = totalImpressions > 0 ? (totalClicks / totalImpressions) * 100 : 0;
+  const trueProfit = totalRevenue - totalSpend;
+  const cpa = totalPurchases > 0 ? totalSpend / totalPurchases : 0;
+
   const recommendations = optimization?.recommendations || optimization?.results?.recommendations || [];
-  const optimizationSummary = optimization?.summary || {};
-  const healthScore = campaignHealth?.health_score ?? 0;
+  const totalEstImpact = recommendations.reduce((sum: number, r: any) => sum + (r.estimated_savings || 0) + (r.estimated_revenue_increase || 0), 0);
 
-  const wasteAmount = optimizationSummary.total_estimated_savings
-    ?? recommendations
-      .filter((r: any) => r.type === 'budget_waste' || r.category === 'bleeding_budget')
-      .reduce((sum: number, r: any) => sum + (r.estimated_savings || 0), 0);
+  // ── Sparkline data from daily breakdown ────────────────────────
+  const sparkSpend = dailyData.map((d: any) => parseFloat(d.spend || '0'));
+  const sparkClicks = dailyData.map((d: any) => parseInt(d.clicks || '0'));
+  const sparkImpressions = dailyData.map((d: any) => parseInt(d.impressions || '0'));
+  const sparkCtr = dailyData.map((d: any) => parseFloat(d.ctr || '0'));
 
-  const revenueIncrease = optimizationSummary.total_estimated_revenue_increase
-    ?? recommendations
-      .filter((r: any) => r.type === 'scaling_opportunity' || r.category === 'scaling')
-      .reduce((sum: number, r: any) => sum + (r.estimated_revenue_increase || 0), 0);
+  // Derive daily ROAS and CPA arrays
+  const sparkRoas = dailyData.map((d: any) => {
+    const s = parseFloat(d.spend || '0');
+    const r = getActionValue(d.action_values, ['purchase', 'omni_purchase']);
+    return s > 0 ? r / s : 0;
+  });
+  const sparkCpa = dailyData.map((d: any) => {
+    const s = parseFloat(d.spend || '0');
+    const p = getActionValue(d.actions, ['purchase', 'omni_purchase']);
+    return p > 0 ? s / p : 0;
+  });
 
-  const potentialSavings = recommendations
-    .reduce((sum: number, r: any) => sum + (r.estimated_savings || 0), 0);
+  // ── Funnel data from campaign metrics ──────────────────────────
+  const funnelSteps = [
+    { label: 'Saw your\nads', value: totalImpressions, drop: null as number | null, dropColor: '#AEADA8', color: '#DBEAFE' },
+    { label: 'Clicked\nyour ad', value: totalClicks, drop: totalImpressions > 0 ? (totalClicks / totalImpressions) * 100 : null, dropColor: '#16A34A', color: '#BBF7D0' },
+    { label: 'Viewed\nproduct', value: totalViewContent || totalLandingViews, drop: totalClicks > 0 && (totalViewContent || totalLandingViews) > 0 ? ((totalViewContent || totalLandingViews) / totalClicks) * 100 : null, dropColor: '#D97706', color: '#BBF7D0' },
+    { label: 'Added to\ncart', value: totalAddToCart, drop: (totalViewContent || totalLandingViews) > 0 && totalAddToCart > 0 ? (totalAddToCart / (totalViewContent || totalLandingViews)) * 100 : null, dropColor: '#D97706', color: '#FDE68A' },
+    { label: 'Started\ncheckout', value: totalInitCheckout, drop: totalAddToCart > 0 && totalInitCheckout > 0 ? (totalInitCheckout / totalAddToCart) * 100 : null, dropColor: '#DC2626', color: '#FECACA' },
+    { label: 'Completed\npurchase', value: totalPurchases, drop: totalInitCheckout > 0 && totalPurchases > 0 ? (totalPurchases / totalInitCheckout) * 100 : null, dropColor: '#DC2626', color: '#FCA5A5' },
+  ];
 
-  const criticalCount = optimizationSummary.critical_issues ?? recommendations.filter((r: any) => r.priority === 'CRITICAL').length;
-  const opportunityCount = optimizationSummary.opportunities ?? recommendations.filter((r: any) => r.priority === 'OPPORTUNITY').length;
+  const maxFunnelValue = Math.max(...funnelSteps.map(s => s.value), 1);
+  const checkoutDropOff = totalInitCheckout > 0 && totalPurchases > 0 ? Math.round((1 - totalPurchases / totalInitCheckout) * 100) : 0;
 
-  const healthLabel = healthScore >= 80 ? 'Very Good' : healthScore >= 60 ? 'Good' : healthScore >= 40 ? 'Fair' : 'Poor';
+  // ── Creative performance from ads ──────────────────────────────
+  const allAds: any[] = [];
+  for (const c of campaigns) {
+    for (const adSet of (c.ad_sets || [])) {
+      for (const ad of (adSet.ads || [])) {
+        const m = ad.performance_metrics || {};
+        const spend = parseFloat(m.spend || '0');
+        // Include ads even with 0 spend if they have impressions (newly launched)
+        const impressions = parseInt(m.impressions || '0');
+        if (spend <= 0 && impressions <= 0) continue;
 
-  const topWasteAdSet = recommendations.find((r: any) => r.type === 'budget_waste' || r.category === 'bleeding_budget');
+        const revenue = getActionValue(m.action_values, ['purchase', 'omni_purchase']);
+        const adRoas = spend > 0 ? revenue / spend : 0;
 
-  // Action handlers
-  const handleExecuteAction = (actionType: string, entityId: string, entityName: string, variant: 'critical' | 'warning' | 'scale' | 'accent') => {
-    const actionLabels: Record<string, string> = {
-      pause: 'Pause Ad Set',
-      activate: 'Activate Ad Set',
-      budget: 'Adjust Budget',
-    };
+        // Hook rate: video_3_sec_watched_actions / impressions * 100
+        // Fallback chain: video_3_sec → video_thruplay → video_30_sec → video_view action
+        const video3s = getVideoMetricValue(m.video_3_sec_watched_actions)
+          || getVideoMetricValue(m.video_thruplay_watched_actions)
+          || getVideoMetricValue(m.video_30_sec_watched_actions)
+          || getActionValue(m.actions, ['video_view']);
+        const hookRate = impressions > 0 && video3s > 0 ? (video3s / impressions) * 100 : null;
 
+        const freq = parseFloat(m.frequency || '0');
+        const { status, statusClass, fatigue } = getCreativeStatus(ad);
+
+        allAds.push({
+          id: ad.id, name: ad.name || 'Unnamed Ad', spend, roas: adRoas,
+          hookRate, freq, status, statusClass, fatigue,
+          creative: ad.creative, createdTime: ad.created_time,
+          impressions,
+        });
+      }
+    }
+  }
+  // Sort by spend desc, but also include ads with impressions but no spend yet
+  const topAds = allAds.sort((a, b) => b.spend - a.spend || b.impressions - a.impressions).slice(0, 4);
+
+  // ── Health cards (dynamic where possible) ──────────────────────
+  const allAdSets = campaigns.flatMap(c => c.ad_sets || []);
+  const learningCount = allAdSets.filter((as: any) => (as.effective_status || '').includes('LEARNING')).length;
+  const anyDisapproved = campaigns.some(c => (c.effective_status || '').includes('DISAPPROVED'));
+  const allDelivering = campaigns.every(c => c.effective_status === 'ACTIVE' || c.status === 'ACTIVE' || c.effective_status === 'PAUSED');
+
+  const pixelInfo = pixelData?.pixel;
+  const pixelEvents = pixelData?.events || [];
+  const pixelActive = pixelInfo ? !pixelInfo.is_unavailable : null;
+
+  const healthCards = [
+    { icon: '🔌', label: 'Tracking pixel', value: pixelActive === null ? '—' : pixelActive ? 'Working' : 'Issues', status: pixelActive === null ? 'ok' : pixelActive ? 'ok' : 'bad' as string },
+    { icon: '🎯', label: 'Data quality', value: pixelInfo?.enable_automatic_matching ? 'Auto match ON' : 'Check setup', status: pixelInfo?.enable_automatic_matching ? 'ok' : 'warn' as string },
+    { icon: '⚖️', label: 'Policy', value: anyDisapproved ? 'Issues found' : 'No issues', status: anyDisapproved ? 'bad' : 'ok' as string },
+    { icon: '💳', label: 'Billing', value: campaigns.length > 0 ? 'Active' : '—', status: 'ok' as string },
+    { icon: '🧪', label: 'Learning phase', value: learningCount > 0 ? `${learningCount} ad set${learningCount > 1 ? 's' : ''}` : 'None', status: learningCount > 0 ? 'warn' : 'ok' as string, sub: learningCount > 0 ? "Don't edit yet" : undefined },
+    { icon: '📡', label: 'Ad delivery', value: allDelivering ? 'Normal' : 'Check status', status: allDelivering ? 'ok' : 'warn' as string },
+  ];
+
+  // ── Audiences from ad sets ─────────────────────────────────────
+  const audiences = allAdSets
+    .map((adSet: any) => {
+      const m = adSet.performance_metrics || {};
+      const spend = parseFloat(m.spend || '0');
+      const revenue = getActionValue(m.action_values, purchaseTypes);
+      const conversions = getActionValue(m.actions, purchaseTypes)
+        || getActionValue(m.actions, ['lead', 'offsite_conversion.fb_pixel_lead'])
+        || getActionValue(m.actions, ['link_click']);
+      const audRoas = spend > 0 && revenue > 0 ? revenue / spend : 0;
+      const audCpa = conversions > 0 ? spend / conversions : 0;
+      const freq = parseFloat(m.frequency || '0');
+      const ctr = parseFloat(m.ctr || '0');
+      return { name: adSet.name || 'Unnamed', roas: audRoas, spend, cpa: audCpa, freq, ctr };
+    })
+    .filter(a => a.spend > 0)
+    .sort((a, b) => b.spend - a.spend) // Sort by spend to show most active first
+    .slice(0, 4);
+
+  const hasAnyRoas = audiences.some(a => a.roas > 0);
+  const maxAudRoas = Math.max(...audiences.map(a => a.roas), 1);
+  const maxAudSpend = Math.max(...audiences.map(a => a.spend), 1);
+
+  // ── Age/Gender breakdown ───────────────────────────────────────
+  const breakdowns = ageGenderData
+    .map((row: any) => {
+      const spend = parseFloat(row.spend || '0');
+      const revenue = getActionValue(row.action_values, purchaseTypes);
+      const rowRoas = spend > 0 && revenue > 0 ? revenue / spend : 0;
+      const rowCtr = parseFloat(row.ctr || '0');
+      const genderLabel = row.gender === 'male' ? 'Men' : row.gender === 'female' ? 'Women' : row.gender || '—';
+      return { label: `${genderLabel} ${row.age || ''}`, roas: rowRoas, spend, ctr: rowCtr };
+    })
+    .filter(b => b.spend > 0)
+    .sort((a, b) => (b.roas || b.ctr) - (a.roas || a.ctr))
+    .slice(0, 6);
+
+  const hasBreakdownRoas = breakdowns.some(b => b.roas > 0);
+  const maxBkRoas = Math.max(...breakdowns.map(b => b.roas), 1);
+  const maxBkCtr = Math.max(...breakdowns.map(b => b.ctr), 1);
+
+  // ── Pixel quality from event stats ─────────────────────────────
+  const pixelQualityRows = pixelEvents.length > 0
+    ? pixelEvents.map((ev: any) => {
+        const count = parseInt(ev.count || ev.value || '0');
+        return { event: ev.event || ev.event_name || 'Unknown', count, score: Math.min(10, count > 0 ? Math.round(Math.log10(count + 1) * 3) : 0) };
+      }).sort((a: any, b: any) => b.count - a.count).slice(0, 5)
+    : null;
+
+  // ── Action items ───────────────────────────────────────────────
+  const actionItems = (() => {
+    const items: any[] = [];
+    for (const n of notifications) items.push({ id: n.id, source: 'notification', ...n });
+    if (items.length === 0) {
+      for (const rec of recommendations.slice(0, 8)) items.push({ id: rec.id, source: 'recommendation', ...rec });
+    }
+    return items.filter(item => !dismissedActions.has(item.id));
+  })();
+
+  // ── Action handlers ────────────────────────────────────────────
+  const handleExecuteAction = (actionType: string, entityId: string, entityName: string, cardId: string, confirmMsg: string) => {
     setConfirmAction({
-      title: actionLabels[actionType] || 'Confirm Action',
+      title: actionType === 'pause' ? 'Pause Ad Set' : actionType === 'budget' ? 'Adjust Budget' : 'Execute Action',
       message: `Are you sure you want to ${actionType} "${entityName}"?`,
       detail: 'This action will be sent to Meta and take effect immediately.',
-      variant,
+      variant: actionType === 'pause' ? 'critical' : 'scale',
       onConfirm: async () => {
         if (!selectedAgent) return;
-        await apiService.executeRecommendationAction(
-          selectedAgent.id,
-          actionType as any,
-          entityId
-        );
-        showToast(`${actionLabels[actionType]} executed successfully`, 'success');
-      },
-    });
-    setConfirmOpen(true);
-  };
-
-  const handleAutoFixAll = () => {
-    const criticalRecs = recommendations.filter((r: any) => r.priority === 'CRITICAL');
-    if (criticalRecs.length === 0) {
-      showToast('No critical issues to fix', 'info');
-      return;
-    }
-
-    setConfirmAction({
-      title: 'Auto Fix All Critical Issues',
-      message: `This will execute ${criticalRecs.length} action(s) on critical recommendations, primarily pausing ad sets with wasted spend.`,
-      detail: 'All actions will be sent to Meta and take effect immediately.',
-      variant: 'critical',
-      onConfirm: async () => {
-        if (!selectedAgent) return;
-        let success = 0;
-        let failed = 0;
-        for (const rec of criticalRecs) {
-          try {
-            const actionType = rec.type === 'budget_waste' ? 'pause' : 'pause';
-            await apiService.executeRecommendationAction(
-              selectedAgent.id,
-              actionType,
-              rec.related_entity_id
-            );
-            success++;
-          } catch {
-            failed++;
-          }
-        }
-        showToast(`Auto fix complete: ${success} succeeded, ${failed} failed`, success > 0 ? 'success' : 'error');
+        await apiService.executeRecommendationAction(selectedAgent.id, actionType as any, entityId);
+        setConfirmedActions(prev => ({ ...prev, [cardId]: confirmMsg }));
+        showToast(`Action executed successfully`, 'success');
       },
     });
     setConfirmOpen(true);
@@ -260,310 +394,433 @@ const ActionCenter: React.FC = () => {
   const handleConfirm = async () => {
     if (!confirmAction) return;
     setConfirmLoading(true);
-    try {
-      await confirmAction.onConfirm();
-    } catch (err: any) {
-      showToast(err.message || 'Action failed', 'error');
-    } finally {
-      setConfirmLoading(false);
-      setConfirmOpen(false);
-      setConfirmAction(null);
-    }
+    try { await confirmAction.onConfirm(); }
+    catch (err: any) { showToast(err.message || 'Action failed', 'error'); }
+    finally { setConfirmLoading(false); setConfirmOpen(false); setConfirmAction(null); }
   };
-
-  // Build display notifications from backend + optimization recs as fallback
-  const displayNotifications: Array<{
-    id: string;
-    type: string;
-    title: string;
-    message: string;
-    detail?: string;
-    entityId?: string;
-    entityName?: string;
-    actions: Array<{ label: string; type: string; style: string }>;
-  }> = [];
-
-  // Add backend notifications first
-  for (const n of notifications) {
-    displayNotifications.push({
-      id: n.id,
-      type: n.type,
-      title: n.title,
-      message: n.message,
-      detail: n.detail,
-      entityId: n.related_entity_id,
-      entityName: n.related_entity_name,
-      actions: (n.actions || []).map(a => ({
-        label: a.label,
-        type: a.action_type,
-        style: n.type === 'critical' ? 'critical' : n.type === 'warning' ? 'warning' : n.type === 'scale' ? 'scale' : 'outline',
-      })),
-    });
-  }
-
-  // If no backend notifications, generate from optimization recommendations
-  if (displayNotifications.length === 0) {
-    for (const rec of recommendations.slice(0, 5)) {
-      const recType = rec.priority === 'CRITICAL' ? 'critical'
-        : rec.type === 'scaling_opportunity' ? 'scale'
-        : rec.priority === 'HIGH' ? 'warning'
-        : 'info';
-
-      const actions: Array<{ label: string; type: string; style: string }> = [];
-      if (rec.type === 'budget_waste') {
-        actions.push({ label: 'Pause Ad Set', type: 'pause', style: 'critical' });
-      } else if (rec.type === 'scaling_opportunity') {
-        actions.push({ label: 'Increase Budget', type: 'budget', style: 'scale' });
-      } else if (rec.type === 'creative_alert') {
-        actions.push({ label: 'Edit Hook', type: 'view', style: 'outline' });
-        actions.push({ label: 'Swap Creative', type: 'view', style: 'warning' });
-      } else {
-        actions.push({ label: 'View Details', type: 'view', style: 'outline' });
-      }
-
-      displayNotifications.push({
-        id: rec.id,
-        type: recType,
-        title: rec.metric_label || rec.title || 'Recommendation',
-        message: rec.message,
-        detail: rec.confidence ? `${rec.confidence}% confidence` : undefined,
-        entityId: rec.related_entity_id,
-        entityName: rec.related_entity_name,
-        actions,
-      });
-    }
-  }
 
   if (loading) {
     return (
       <div className="flex justify-center items-center min-h-[400px]">
-        <div className="w-8 h-8 rounded-full border-2 border-accent border-t-transparent animate-spin" />
+        <div className="w-8 h-8 rounded-full border-2 border-[#111110] border-t-transparent animate-spin" />
       </div>
     );
   }
 
-  if (error && agents.length === 0) {
-    return (
-      <div className="p-4 bg-critical-bg border border-[#F5CECE] text-critical rounded-xl text-sm">
-        {error}
-      </div>
-    );
+  if (error && campaigns.length === 0) {
+    return <div className="p-4 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] rounded-xl text-sm">{error}</div>;
   }
 
   return (
     <div>
-      {/* ── Top Grid ─────────────────────────────────────────── */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1fr_1fr_320px] gap-4 mb-4">
-
-        {/* Action Hub */}
-        <div className="card p-6">
-          <div className="text-[11px] uppercase tracking-[0.1em] text-text-muted font-medium mb-4">Action Hub</div>
-
-          {/* Alert banner */}
-          <div className="flex items-center gap-[10px] px-[14px] py-[10px] bg-critical-bg border border-[#F5CECE] rounded-lg mb-5">
-            <span className="w-2 h-2 rounded-full bg-critical shrink-0 animate-pulse" />
-            <span className="text-[13px] text-critical font-medium">
-              {topWasteAdSet ? 'Inefficient spend detected' : 'Monitoring spend efficiency'}
-            </span>
+      {/* ── Section 1: Your Numbers ───────────────────────────── */}
+      <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-3">Your Numbers</div>
+      <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-[2fr_1fr_1fr_1fr_1fr] gap-[10px] mb-[10px]">
+        {/* Hero: True Profit */}
+        <div className="bg-[#111110] text-white rounded-[14px] border border-[#111110] p-5 hover:shadow-lg transition-shadow">
+          <div className="text-[12px] font-medium text-white/[0.55] mb-[10px]">True Profit this period</div>
+          <div className="font-display text-[38px] font-bold leading-none tracking-[-0.02em]">
+            {trueProfit !== 0 ? `$${trueProfit.toLocaleString(undefined, { maximumFractionDigits: 0 })}` : '—'}
           </div>
-
-          {/* Loss amounts */}
-          <div className="grid grid-cols-2 gap-3 mb-5">
-            <div className="bg-surface-2 rounded-[10px] px-4 py-[14px]">
-              <div className="text-[11.5px] text-text-secondary mb-1">Lost past 7 days</div>
-              <div className="font-display text-[26px] font-bold text-critical">
-                ${wasteAmount.toFixed(0)}
-              </div>
-            </div>
-            <div className="bg-surface-2 rounded-[10px] px-4 py-[14px]">
-              <div className="text-[11.5px] text-text-secondary mb-1">
-                {topWasteAdSet ? `Lost on ${topWasteAdSet.related_entity_name?.substring(0, 12) || 'Ad Set'}` : 'Lost on top ad set'}
-              </div>
-              <div className="font-display text-[26px] font-bold text-critical">
-                ${topWasteAdSet?.detected_value ? Math.round(topWasteAdSet.detected_value) : '0'}
-              </div>
-            </div>
+          <div className={`text-[12.5px] font-medium mt-[6px] flex items-center gap-1 ${trueProfit >= 0 ? 'text-[#6EE7B7]' : 'text-[#FCA5A5]'}`}>
+            {trueProfit >= 0 ? '↑' : '↓'} {trueProfit >= 0 ? 'Profitable' : 'Unprofitable'}
           </div>
-
-          {/* Action buttons */}
-          <div className="grid grid-cols-3 gap-2 mb-3">
-            <button className="py-2 px-[10px] bg-surface-2 border border-surface-border rounded-lg text-xs font-medium text-text-primary hover:bg-surface-border transition-colors text-center">
-              Review
-            </button>
-            <button className="py-2 px-[10px] bg-surface-2 border border-surface-border rounded-lg text-xs font-medium text-text-primary hover:bg-surface-border transition-colors text-center">
-              Pause Losing
-            </button>
-            <button className="py-2 px-[10px] bg-surface-2 border border-surface-border rounded-lg text-xs font-medium text-text-primary hover:bg-surface-border transition-colors text-center">
-              -30% Budget
-            </button>
+          <div className="text-[11.5px] text-white/[0.4] mt-[3px]">
+            Revenue ${totalRevenue.toLocaleString(undefined, { maximumFractionDigits: 0 })} · Ad spend ${totalSpend.toLocaleString(undefined, { maximumFractionDigits: 0 })}
           </div>
-          <button
-            onClick={handleAutoFixAll}
-            className="w-full py-[11px] bg-text-primary text-white rounded-lg text-[13.5px] font-medium font-display tracking-[0.02em] hover:opacity-[0.85] transition-opacity"
-          >
-            Auto fix all
-          </button>
-        </div>
-
-        {/* Performance */}
-        <div className="card p-6">
-          <div className="text-[11px] uppercase tracking-[0.1em] text-text-muted font-medium mb-4">Overall Performance</div>
-
-          <div className="flex items-center gap-6 mb-5">
-            <ScoreRing score={healthScore} />
-            <div className="flex-1">
-              <div className="font-display text-[15px] font-semibold mb-1">{healthLabel}</div>
-              {criticalCount > 0 ? (
-                <div className="text-[13px] text-critical font-medium">{criticalCount} critical issue{criticalCount === 1 ? '' : 's'}</div>
-              ) : recommendations.length > 0 ? (
-                <div className="text-[13px] text-scale font-medium">{recommendations.length} optimization{recommendations.length === 1 ? '' : 's'} found</div>
-              ) : (
-                <div className="text-[13px] text-text-muted font-medium">No issues detected</div>
-              )}
-              <div className="text-[12.5px] text-text-muted mt-0.5">Health Score: {healthScore} / 100</div>
+          {roas > 0 && (
+            <div className="inline-flex items-center gap-[5px] px-[10px] py-[3px] bg-white/[0.12] rounded-full text-[12px] font-semibold text-[#6EE7B7] mt-[10px]">
+              Efficiency ratio: {roas.toFixed(2)}×
             </div>
-          </div>
-
-          <div className="flex items-center justify-between p-4 bg-scale-bg rounded-[10px] border border-[#C3EBD4] cursor-pointer">
-            <div className="flex items-center gap-[10px]">
-              <div className="w-8 h-8 rounded-lg bg-scale flex items-center justify-center text-[14px]">
-                📈
-              </div>
-              <div>
-                <div className="text-[13px] font-medium">Need help improving?</div>
-                <div className="text-xs text-text-secondary">See all tips & next steps</div>
-              </div>
-            </div>
-            <button className="px-4 py-2 bg-scale text-white rounded-lg text-[12.5px] font-medium">
-              Improve →
-            </button>
+          )}
+          <div className="mt-3">
+            <Sparkline data={sparkSpend.length >= 2 ? sparkSpend : [0, 1]} color="rgba(255,255,255,0.5)" fill="rgba(255,255,255,0.08)" width={200} />
           </div>
         </div>
 
-        {/* KPI Stack */}
-        <div className="flex flex-col gap-3">
-          {/* Potential Revenue */}
-          <div className="card px-5 py-[18px] flex items-center gap-[14px]">
-            <div className="w-1 h-10 rounded bg-scale shrink-0" />
-            <div className="flex-1">
-              <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-1">Potential Revenue</div>
-              <div className="font-display text-[22px] font-bold leading-tight">
-                ${revenueIncrease.toFixed(2)}
-              </div>
-              {opportunityCount > 0 && (
-                <div className="text-xs font-medium text-scale mt-[3px]">{opportunityCount} scaling {opportunityCount === 1 ? 'opportunity' : 'opportunities'}</div>
-              )}
-            </div>
+        {/* ROAS */}
+        <div className="card p-5 hover:shadow-md transition-shadow">
+          <div className="text-[12px] font-medium text-[#6B6A66] mb-[10px]">Return on ad spend</div>
+          <div className="font-display text-[30px] font-bold leading-none tracking-[-0.02em]" style={{ color: colorByValue(roas, 2, 1) }}>
+            {roas > 0 ? `${roas.toFixed(2)}×` : '—'}
           </div>
-
-          {/* At Risk Budget */}
-          <div className="card px-5 py-[18px] flex items-center gap-[14px]">
-            <div className="w-1 h-10 rounded bg-warning shrink-0" />
-            <div className="flex-1">
-              <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-1">At Risk Budget</div>
-              <div className="font-display text-[22px] font-bold leading-tight">
-                ${wasteAmount.toFixed(0)}
-              </div>
-              {criticalCount > 0 ? (
-                <div className="text-[11.5px] text-critical mt-[2px]">{criticalCount} critical {criticalCount === 1 ? 'issue' : 'issues'} found</div>
-              ) : (
-                <div className="text-[11.5px] text-text-muted mt-[2px]">No critical issues</div>
-              )}
-            </div>
+          <div className="text-[12.5px] font-medium mt-[6px] flex items-center gap-1" style={{ color: roas >= 2 ? '#16A34A' : '#D97706' }}>
+            {roas >= 2 ? '↑ Above target' : roas > 0 ? '→ Monitoring' : ''}
           </div>
+          <div className="mt-3"><Sparkline data={sparkRoas.length >= 2 ? sparkRoas : [0, 1]} color={colorByValue(roas, 2, 1)} /></div>
+        </div>
 
-          {/* Potential Savings */}
-          <div className="card px-5 py-[18px] flex items-center gap-[14px]">
-            <div className="w-1 h-10 rounded bg-[#7B4FCF] shrink-0" />
-            <div className="flex-1">
-              <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-1">Potential Savings</div>
-              <div className="font-display text-[22px] font-bold leading-tight">
-                ${potentialSavings.toFixed(2)}
-              </div>
-              {recommendations.length > 0 && (
-                <div className="text-xs font-medium text-scale mt-[3px]">{recommendations.length} recommendation{recommendations.length === 1 ? '' : 's'}</div>
-              )}
+        {/* CPA */}
+        <div className="card p-5 hover:shadow-md transition-shadow">
+          <div className="text-[12px] font-medium text-[#6B6A66] mb-[10px]">Cost per purchase</div>
+          <div className="font-display text-[30px] font-bold leading-none tracking-[-0.02em]" style={{ color: cpa > 0 ? (cpa < 35 ? '#16A34A' : cpa < 50 ? '#D97706' : '#DC2626') : '#AEADA8' }}>
+            {cpa > 0 ? `$${cpa.toFixed(2)}` : '—'}
+          </div>
+          <div className="text-[12.5px] font-medium mt-[6px] flex items-center gap-1" style={{ color: cpa > 35 ? '#DC2626' : '#16A34A' }}>
+            {cpa > 0 ? (cpa > 35 ? '↑ Above target' : '↓ Below target') : ''}
+          </div>
+          <div className="mt-3"><Sparkline data={sparkCpa.length >= 2 ? sparkCpa : [0, 1]} color={cpa > 35 ? '#D97706' : '#16A34A'} /></div>
+        </div>
+
+        {/* CTR */}
+        <div className="card p-5 hover:shadow-md transition-shadow">
+          <div className="text-[12px] font-medium text-[#6B6A66] mb-[10px]">Ad click-through rate</div>
+          <div className="font-display text-[30px] font-bold leading-none tracking-[-0.02em]" style={{ color: colorByValue(ctr, 2, 1) }}>
+            {ctr > 0 ? `${ctr.toFixed(2)}%` : '—'}
+          </div>
+          <div className="text-[12.5px] font-medium mt-[6px] flex items-center gap-1 text-[#16A34A]">
+            {ctr >= 1.5 ? '↑ Well above average' : ctr > 0 ? '→ Monitoring' : ''}
+          </div>
+          <div className="mt-3"><Sparkline data={sparkCtr.length >= 2 ? sparkCtr : [0, 1]} color={colorByValue(ctr, 2, 1)} /></div>
+        </div>
+
+        {/* Pacing */}
+        <div className="card p-5 hover:shadow-md transition-shadow">
+          <div className="text-[12px] font-medium text-[#6B6A66] mb-[10px]">Total spend</div>
+          <div className="font-display text-[30px] font-bold leading-none tracking-[-0.02em]">
+            ${totalSpend > 0 ? totalSpend.toLocaleString(undefined, { maximumFractionDigits: 0 }) : '0'}
+          </div>
+          <div className="text-[12.5px] font-medium mt-[6px] flex items-center gap-1 text-[#AEADA8]">
+            of ${totalDailyBudget.toLocaleString(undefined, { maximumFractionDigits: 0 })} daily budget
+          </div>
+          <div className="mt-3">
+            <div className="flex justify-between text-[11px] text-[#AEADA8] mb-[5px]">
+              <span>{totalDailyBudget > 0 ? Math.round((totalSpend / totalDailyBudget) * 100) : 0}% used</span>
+            </div>
+            <div className="h-1 bg-[#E8E7E3] rounded-[3px] overflow-hidden">
+              <div className="h-full rounded-[3px] bg-[#16A34A]" style={{ width: `${totalDailyBudget > 0 ? Math.min((totalSpend / totalDailyBudget) * 100, 100) : 0}%` }} />
             </div>
           </div>
         </div>
       </div>
 
-      {/* ── Campaign Stats ───────────────────────────────────── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
-        <div className="card px-5 py-[18px]">
-          <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-[6px]">Total Ad Sets</div>
-          <div className="font-display text-[22px] font-bold">{totalAdSets}</div>
-          <div className="text-xs text-accent font-medium mt-1 cursor-pointer">See All →</div>
-        </div>
-        <div className="card px-5 py-[18px]">
-          <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-[6px]">Active</div>
-          <div className="font-display text-[22px] font-bold">{activeCampaigns}</div>
-          <div className="text-xs text-accent font-medium mt-1 cursor-pointer">See All →</div>
-        </div>
-        <div className="card px-5 py-[18px]">
-          <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-[6px]">Total Spend</div>
-          <div className="font-display text-[22px] font-bold">${totalSpend.toFixed(2)}</div>
-        </div>
-        <div className="card px-5 py-[18px]">
-          <div className="text-[11.5px] text-text-muted uppercase tracking-[0.07em] mb-[6px]">Daily Budget</div>
-          <div className="font-display text-[22px] font-bold">
-            ${totalDailyBudget.toLocaleString()}
+      {/* ── Section 2: Account Status ─────────────────────────── */}
+      <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-3 mt-8">Account Status</div>
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2 mb-[10px]">
+        {healthCards.map((card, i) => (
+          <div key={i} className="bg-white border border-[#E8E7E3] rounded-xl p-[14px] flex items-center gap-3">
+            <span className="text-[18px] shrink-0">{card.icon}</span>
+            <div>
+              <div className="text-[11px] text-[#AEADA8] font-medium mb-[3px]">{card.label}</div>
+              <div className={`text-[14px] font-bold ${card.status === 'ok' ? 'text-[#16A34A]' : card.status === 'warn' ? 'text-[#D97706]' : 'text-[#DC2626]'}`}>
+                {card.value}
+              </div>
+              {card.sub && <div className="text-[11px] text-[#AEADA8] mt-[2px]">{card.sub}</div>}
+            </div>
           </div>
-          <div className="text-xs text-accent font-medium mt-1 cursor-pointer">Change →</div>
+        ))}
+      </div>
+
+      {/* ── Section 3: Funnel + Creatives ─────────────────────── */}
+      <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-3 mt-8">Where people drop off</div>
+      <div className="grid grid-cols-1 lg:grid-cols-[2fr_1fr] gap-[10px] mb-[10px]">
+        {/* Funnel */}
+        <div className="card p-[22px]">
+          <div className="flex items-center justify-between mb-4">
+            <div className="text-[14px] font-bold">Customer journey this period</div>
+          </div>
+          <div className="flex items-end gap-0 h-[120px] mb-4">
+            {funnelSteps.map((step, i) => {
+              const barHeight = step.value > 0 ? Math.max(8, (step.value / maxFunnelValue) * 70) : 4;
+              return (
+                <div key={i} className="flex-1 flex flex-col items-center px-1">
+                  <div className="w-full flex items-end justify-center h-[70px]">
+                    <div className="w-[70%] rounded-t-[5px]" style={{ height: barHeight, background: step.color }} />
+                  </div>
+                  <div className="text-[10px] text-[#AEADA8] text-center mt-2 font-medium uppercase tracking-[0.06em] leading-[1.3] whitespace-pre-line">{step.label}</div>
+                  <div className="font-display text-[14px] font-bold text-center mt-1">{step.value > 0 ? formatNum(step.value) : '—'}</div>
+                  <div className="text-[11px] text-center mt-[2px] font-semibold" style={{ color: step.dropColor }}>
+                    {step.drop !== null ? `${step.drop.toFixed(1)}%` : '—'}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          {checkoutDropOff > 40 && (
+            <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] rounded-[9px] text-[13px] text-[#6B6A66] leading-[1.5]">
+              <b className="text-[#DC2626]">Big drop at checkout.</b> {checkoutDropOff}% of people who start checkout don't buy — check your checkout speed, shipping cost display, and payment options.
+            </div>
+          )}
+        </div>
+
+        {/* Creative Performance */}
+        <div className="card p-[22px]">
+          <div className="flex items-center justify-between mb-4">
+            <div className="text-[14px] font-bold">Your ads</div>
+          </div>
+          {topAds.length > 0 ? (
+            <div className="flex flex-col">
+              {topAds.map((ad, i) => (
+                <div key={ad.id} className={`flex items-center gap-3 py-[13px] ${i < topAds.length - 1 ? 'border-b border-[#E8E7E3]' : ''}`}>
+                  <div className="w-9 h-9 rounded-lg bg-[#F7F7F5] border border-[#E8E7E3] flex items-center justify-center text-[16px] shrink-0">
+                    {ad.hookRate !== null ? '🎥' : '🖼'}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[13.5px] font-semibold truncate">{ad.name}</div>
+                    <div className="text-[11.5px] text-[#AEADA8] mt-[1px]">${ad.spend.toFixed(0)} spent</div>
+                  </div>
+                  <div className="flex gap-[14px]">
+                    <div className="text-right">
+                      <div className="text-[14px] font-bold" style={{ color: colorByValue(ad.roas, 2.5, 1.5) }}>{ad.roas.toFixed(1)}×</div>
+                      <div className="text-[10px] text-[#AEADA8] font-medium uppercase tracking-[0.06em]">ROAS</div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[14px] font-bold" style={{ color: ad.hookRate !== null ? colorByValue(ad.hookRate, 40, 20) : '#AEADA8' }}>
+                        {ad.hookRate !== null ? `${ad.hookRate.toFixed(0)}%` : '—'}
+                      </div>
+                      <div className="text-[10px] text-[#AEADA8] font-medium uppercase tracking-[0.06em]">Hook</div>
+                    </div>
+                  </div>
+                  <div className="flex flex-col items-end gap-[5px] shrink-0">
+                    <span className={`text-[10.5px] font-bold px-2 py-[2px] rounded-[5px] ${ad.statusClass}`}>{ad.status}</span>
+                    <div className="flex gap-[3px]">
+                      {[1, 2, 3, 4, 5].map(n => (
+                        <div key={n} className={`w-2 h-2 rounded-[2px] ${
+                          n <= ad.fatigue
+                            ? ad.fatigue >= 4 ? 'bg-[#DC2626]' : ad.fatigue >= 2 ? 'bg-[#D97706]' : 'bg-[#16A34A]'
+                            : 'bg-[#E8E7E3]'
+                        }`} />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="text-[13px] text-[#AEADA8] text-center py-8">No ad data available</div>
+          )}
         </div>
       </div>
 
-      {/* ── Actions & Notifications ─────────────────────────── */}
-      {displayNotifications.length > 0 && (
-        <div className="mt-6">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="font-display text-base font-bold">Actions & Notifications</h2>
-            <span className="text-[13px] text-accent cursor-pointer">View all</span>
+      {/* ── Section 4: Actions Needed ─────────────────────────── */}
+      {actionItems.length > 0 && (
+        <>
+          <div className="flex items-center justify-between mb-[14px] mt-8">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8]">Actions Needed</div>
+            <div className="text-[12px] font-semibold text-[#6B6A66]">
+              {actionItems.length} items · estimated impact <b className="text-[#111110]">+${Math.round(totalEstImpact)}/day</b>
+            </div>
           </div>
+          <div className="flex flex-col gap-[10px]">
+            {actionItems.map((item) => {
+              const sev = item.source === 'recommendation' ? getSeverity(item) : (item.type || 'info');
+              const sevStyle = sevMap[sev] || sevMap.info;
+              const isOpen = expandedAction === item.id;
+              const isConfirmed = confirmedActions[item.id];
+              const headline = item.metric_label || item.title || 'Recommendation';
+              const subtitle = item.message || '';
+              const impact = item.source === 'recommendation' ? getImpactLabel(item) : '';
+              const entityId = item.related_entity_id;
+              const entityName = item.related_entity_name || 'Ad Set';
 
-          <div className="flex flex-col gap-2">
-            {displayNotifications.map((notif) => (
-              <div key={notif.id} className="card px-5 py-4 flex items-center gap-4 hover:border-[#C5C4C0] transition-colors">
-                <span className={`text-[10px] font-bold px-2 py-[3px] rounded uppercase tracking-[0.06em] whitespace-nowrap shrink-0 ${badgeStyles[notif.type] || badgeStyles.info}`}>
-                  {badgeLabel[notif.type] || 'Info'}
-                </span>
+              return (
+                <div key={item.id} className={`bg-white border border-[#E8E7E3] rounded-[14px] overflow-hidden hover:shadow-md transition-shadow ${sevStyle.border}`}>
+                  <div className="flex items-center px-5 py-[18px] gap-4 cursor-pointer select-none" onClick={() => setExpandedAction(isOpen ? null : item.id)}>
+                    <span className={`text-[10px] font-bold uppercase tracking-[0.08em] px-[9px] py-[3px] rounded-full shrink-0 ${sevStyle.badge}`}>{sevStyle.badgeLabel}</span>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[15px] font-semibold mb-[3px] truncate">{headline}</div>
+                      <div className="text-[13px] text-[#6B6A66] truncate">{subtitle}</div>
+                    </div>
+                    {impact && <div className={`text-[13px] font-bold px-3 py-[5px] rounded-lg shrink-0 whitespace-nowrap ${sevStyle.impactClass}`}>{impact}</div>}
+                    <span className={`text-[12px] text-[#AEADA8] shrink-0 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}>▼</span>
+                  </div>
 
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm font-medium mb-[3px]">{notif.title}</div>
-                  <div className="text-[13px] text-text-secondary" dangerouslySetInnerHTML={{ __html: notif.message }} />
-                  {notif.detail && (
-                    <div className="text-[11px] text-text-muted mt-[3px]">{notif.detail}</div>
+                  {isOpen && (
+                    <div className="border-t border-[#E8E7E3] px-[22px] py-5 bg-[#FAFAF9]">
+                      <div className="text-[13.5px] text-[#6B6A66] leading-[1.7] mb-[18px] max-w-[600px]">{subtitle}</div>
+                      <div className="flex gap-2 flex-wrap mb-5">
+                        {item.detected_value !== undefined && (
+                          <div className="px-3 py-[6px] bg-white border border-[#E8E7E3] rounded-lg text-[12.5px] text-[#6B6A66]">
+                            Detected <b className="text-[#111110]">{typeof item.detected_value === 'number' ? `$${item.detected_value.toFixed(0)}` : item.detected_value}</b>
+                          </div>
+                        )}
+                        {item.benchmark_value !== undefined && (
+                          <div className="px-3 py-[6px] bg-white border border-[#E8E7E3] rounded-lg text-[12.5px] text-[#6B6A66]">
+                            Benchmark <b className="text-[#111110]">{item.benchmark_value}</b>
+                          </div>
+                        )}
+                        {item.confidence && (
+                          <div className="px-3 py-[6px] bg-white border border-[#E8E7E3] rounded-lg text-[12.5px] text-[#6B6A66]">
+                            Confidence <b className="text-[#111110]">{item.confidence}%</b>
+                          </div>
+                        )}
+                        {entityName && (
+                          <div className="px-3 py-[6px] bg-white border border-[#E8E7E3] rounded-lg text-[12.5px] text-[#6B6A66]">
+                            Entity <b className="text-[#111110]">{entityName}</b>
+                          </div>
+                        )}
+                      </div>
+
+                      {!isConfirmed && entityId && (
+                        <>
+                          <div className="text-[11px] font-semibold uppercase tracking-[0.09em] text-[#AEADA8] mb-[10px]">What would you like to do?</div>
+                          <div className="flex gap-2 flex-wrap">
+                            {sev === 'critical' && (
+                              <>
+                                <button onClick={() => handleExecuteAction('pause', entityId, entityName, item.id, `Paused ${entityName}`)} className="flex flex-col p-[14px] bg-[#111110] text-white border-[1.5px] border-[#111110] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:opacity-[0.85] transition-opacity">
+                                  <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-white/60 mb-[5px]">Recommended</div>
+                                  <div className="text-[13.5px] font-bold mb-1">Pause this ad set</div>
+                                  <div className="text-[11.5px] leading-[1.4] text-white/[0.55]">Stop all spending immediately.</div>
+                                </button>
+                                <button onClick={() => handleExecuteAction('budget', entityId, entityName, item.id, 'Budget reduced 50%')} className="flex flex-col p-[14px] bg-[#FFFBEB] border-[1.5px] border-[#FDE68A] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:shadow-md transition-all">
+                                  <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#AEADA8] mb-[5px]">Conservative</div>
+                                  <div className="text-[13.5px] font-bold text-[#D97706] mb-1">Cut budget in half</div>
+                                  <div className="text-[11.5px] leading-[1.4] text-[#AEADA8]">Reduce daily spend while you investigate.</div>
+                                </button>
+                              </>
+                            )}
+                            {sev === 'opportunity' && (
+                              <>
+                                <button onClick={() => handleExecuteAction('budget', entityId, entityName, item.id, 'Budget increased 40%')} className="flex flex-col p-[14px] bg-[#F0FDF4] border-[1.5px] border-[#BBF7D0] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:shadow-md transition-all">
+                                  <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#AEADA8] mb-[5px]">Recommended</div>
+                                  <div className="text-[13.5px] font-bold text-[#16A34A] mb-1">Increase 40%</div>
+                                  <div className="text-[11.5px] leading-[1.4] text-[#AEADA8]">Safe increase that avoids disrupting learning.</div>
+                                </button>
+                                <button onClick={() => handleExecuteAction('budget', entityId, entityName, item.id, 'Budget doubled')} className="flex flex-col p-[14px] bg-[#FFFBEB] border-[1.5px] border-[#FDE68A] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:shadow-md transition-all">
+                                  <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#AEADA8] mb-[5px]">Aggressive</div>
+                                  <div className="text-[13.5px] font-bold text-[#D97706] mb-1">Double the budget</div>
+                                  <div className="text-[11.5px] leading-[1.4] text-[#AEADA8]">Higher upside but may affect delivery.</div>
+                                </button>
+                              </>
+                            )}
+                            {sev === 'warning' && (
+                              <button onClick={() => handleExecuteAction('pause', entityId, entityName, item.id, `Paused ${entityName}`)} className="flex flex-col p-[14px] bg-[#111110] text-white border-[1.5px] border-[#111110] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:opacity-[0.85] transition-opacity">
+                                <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-white/60 mb-[5px]">Quick fix</div>
+                                <div className="text-[13.5px] font-bold mb-1">Pause this ad</div>
+                                <div className="text-[11.5px] leading-[1.4] text-white/[0.55]">Let other creatives pick up budget.</div>
+                              </button>
+                            )}
+                            <button className="flex flex-col p-[14px] bg-white border-[1.5px] border-[#E8E7E3] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:shadow-md transition-all">
+                              <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#AEADA8] mb-[5px]">Manual</div>
+                              <div className="text-[13.5px] font-bold text-[#111110] mb-1">I'll handle it myself</div>
+                              <div className="text-[11.5px] leading-[1.4] text-[#AEADA8]">Handle it in Meta Ads Manager.</div>
+                            </button>
+                          </div>
+                        </>
+                      )}
+
+                      {isConfirmed && (
+                        <div className="flex items-center gap-2 p-[14px] bg-[#F0FDF4] border border-[#BBF7D0] rounded-[10px] text-[13.5px] text-[#16A34A] font-semibold mt-3">✓ {isConfirmed}</div>
+                      )}
+
+                      <div className="mt-[14px] pt-[14px] border-t border-[#E8E7E3] flex items-center gap-2">
+                        <button onClick={() => setDismissedActions(prev => new Set([...prev, item.id]))} className="text-[12.5px] text-[#AEADA8] bg-transparent border-none cursor-pointer hover:text-[#6B6A66]">Dismiss this alert</button>
+                        <span className="text-[#D4D3CE]">·</span>
+                        <button onClick={() => setDismissedActions(prev => new Set([...prev, item.id]))} className="text-[12.5px] text-[#AEADA8] bg-transparent border-none cursor-pointer hover:text-[#6B6A66]">Remind me tomorrow</button>
+                      </div>
+                    </div>
                   )}
                 </div>
-
-                <div className="flex gap-2 shrink-0">
-                  {notif.actions.map((action, i) => (
-                    <button
-                      key={i}
-                      onClick={() => {
-                        if (action.type === 'view') return;
-                        if (notif.entityId) {
-                          handleExecuteAction(
-                            action.type,
-                            notif.entityId,
-                            notif.entityName || 'entity',
-                            action.style as any
-                          );
-                        }
-                      }}
-                      className={`px-[14px] py-[7px] rounded-[7px] text-[12.5px] font-medium whitespace-nowrap hover:opacity-[0.85] transition-opacity ${actionBtnStyles[action.style] || actionBtnStyles.outline}`}
-                    >
-                      {action.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
-        </div>
+        </>
       )}
 
-      {/* Confirm Dialog */}
+      {/* ── Section 5: Audiences & Data Quality ───────────────── */}
+      <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-3 mt-8">Audiences & Data Quality</div>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-[10px] mb-[10px]">
+        {/* Audiences */}
+        <div className="card p-[22px]">
+          <div className="flex items-center justify-between mb-4">
+            <div className="text-[14px] font-bold">Who's buying</div>
+          </div>
+          {audiences.length > 0 ? (
+            <div className="flex flex-col gap-2">
+              {audiences.map((aud, i) => {
+                // Use ROAS for bar if available, otherwise use spend proportion
+                const barValue = hasAnyRoas ? (aud.roas / maxAudRoas) * 100 : (aud.spend / maxAudSpend) * 100;
+                const barColor = hasAnyRoas ? colorByValue(aud.roas, 3, 2) : '#3B5BDB';
+                return (
+                  <div key={i} className="p-[13px] bg-[#F7F7F5] rounded-[10px] border border-[#E8E7E3]">
+                    <div className="flex justify-between items-center mb-[6px]">
+                      <div className="text-[13px] font-semibold truncate mr-2">{aud.name}</div>
+                      <div className="font-display text-[16px] font-bold shrink-0" style={{ color: aud.roas > 0 ? colorByValue(aud.roas, 3, 2) : '#6B6A66' }}>
+                        {aud.roas > 0 ? `${aud.roas.toFixed(1)}×` : `${aud.ctr.toFixed(1)}% CTR`}
+                      </div>
+                    </div>
+                    <div className="h-[3px] bg-[#E8E7E3] rounded-[3px] overflow-hidden mb-[6px]">
+                      <div className="h-full rounded-[3px]" style={{ width: `${barValue}%`, background: barColor }} />
+                    </div>
+                    <div className="flex gap-[10px]">
+                      <div className="text-[11.5px] text-[#AEADA8]">Spent <span className="text-[#6B6A66] font-semibold">${aud.spend.toFixed(0)}</span></div>
+                      <div className="text-[11.5px] text-[#AEADA8]">{aud.cpa > 0 ? <>Per conv <span className="text-[#6B6A66] font-semibold">${aud.cpa.toFixed(0)}</span></> : <>CTR <span className="text-[#6B6A66] font-semibold">{aud.ctr.toFixed(2)}%</span></>}</div>
+                      <div className={`text-[11.5px] ${aud.freq > 4 ? 'text-[#DC2626]' : 'text-[#AEADA8]'}`}>
+                        Freq <span className={`font-semibold ${aud.freq > 4 ? 'text-[#DC2626]' : 'text-[#6B6A66]'}`}>{aud.freq > 0 ? aud.freq.toFixed(1) : '—'}</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="text-[13px] text-[#AEADA8] text-center py-6">No audience data available</div>
+          )}
+        </div>
+
+        {/* Age/Gender Breakdown */}
+        <div className="card p-[22px]">
+          <div className="text-[14px] font-bold mb-4">Best-performing groups</div>
+          {breakdowns.length > 0 ? (
+            <div className="flex flex-col">
+              {breakdowns.map((bk, i) => {
+                const metricValue = hasBreakdownRoas ? bk.roas : bk.ctr;
+                const maxMetric = hasBreakdownRoas ? maxBkRoas : maxBkCtr;
+                const barWidth = maxMetric > 0 ? (metricValue / maxMetric) * 100 : 0;
+                const metricColor = hasBreakdownRoas ? colorByValue(bk.roas, 3, 2) : colorByValue(bk.ctr, 3, 1.5);
+                return (
+                  <div key={i} className={`flex items-center gap-[10px] py-[9px] ${i < breakdowns.length - 1 ? 'border-b border-[#E8E7E3]' : ''}`}>
+                    <div className="w-[80px] text-[12px] text-[#6B6A66] shrink-0">{bk.label}</div>
+                    <div className="flex-1">
+                      <div className="h-1 bg-[#E8E7E3] rounded-[3px] overflow-hidden">
+                        <div className="h-full rounded-[3px]" style={{ width: `${barWidth}%`, background: metricColor }} />
+                      </div>
+                    </div>
+                    <div className="text-[13.5px] font-bold w-12 text-right shrink-0" style={{ color: metricColor }}>
+                      {hasBreakdownRoas ? `${bk.roas.toFixed(1)}×` : `${bk.ctr.toFixed(1)}%`}
+                    </div>
+                    <div className="text-[11.5px] text-[#AEADA8] w-12 text-right shrink-0">${bk.spend.toFixed(0)}</div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="text-[13px] text-[#AEADA8] text-center py-6">No breakdown data available</div>
+          )}
+        </div>
+
+        {/* Pixel Quality */}
+        <div className="card p-[22px]">
+          <div className="flex items-center justify-between mb-4">
+            <div className="text-[14px] font-bold">Tracking quality</div>
+          </div>
+          {pixelQualityRows ? (
+            <div className="flex flex-col gap-2">
+              {pixelQualityRows.map((px: any, i: number) => (
+                <div key={i} className="flex items-center gap-3 p-[11px] bg-[#F7F7F5] rounded-[9px] border border-[#E8E7E3]">
+                  <div className="text-[13px] font-medium flex-1">{px.event}</div>
+                  <div className={`font-display text-[16px] font-bold`} style={{ color: colorByValue(px.score, 7, 5) }}>{px.score}</div>
+                  <div className="w-[60px]">
+                    <div className="h-1 bg-[#E8E7E3] rounded-[3px] overflow-hidden">
+                      <div className="h-full rounded-[3px]" style={{ width: `${px.score * 10}%`, background: colorByValue(px.score, 7, 5) }} />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="text-[13px] text-[#AEADA8] text-center py-6">
+              {pixelInfo ? 'No event stats available' : 'Connect pixel to view tracking quality'}
+            </div>
+          )}
+          {pixelInfo && !pixelInfo.enable_automatic_matching && (
+            <div className="mt-[10px] p-[10px] bg-[#FFFBEB] border border-[#FDE68A] rounded-[9px] text-[12.5px] text-[#6B6A66] leading-[1.5]">
+              Automatic matching is disabled. Enable it to improve event match quality and tracking accuracy.
+            </div>
+          )}
+        </div>
+      </div>
+
       <ConfirmDialog
         open={confirmOpen}
         title={confirmAction?.title || ''}
