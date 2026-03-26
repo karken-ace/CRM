@@ -9,7 +9,7 @@ import ActionCenter from './pages/ActionCenter';
 import Dashboard from './pages/Dashboard';
 import Users from './pages/Users';
 import Agents from './pages/Agents';
-import AgentDetails from './pages/AgentDetails';
+// AgentDetails removed — functionality moved to Campaigns, AdSets, Ads, Performance pages
 import AdSets from './pages/AdSets';
 import Performance from './pages/Performance';
 import Campaigns from './pages/Campaigns';
@@ -56,7 +56,6 @@ const AppContent: React.FC = () => {
                   <Route path="/ads" element={<Ads />} />
                   <Route path="/audiences" element={<Audiences />} />
                   <Route path="/agents" element={<Agents />} />
-                  <Route path="/agents/:agentId" element={<AgentDetails />} />
                   <Route path="/users" element={<Users />} />
                   <Route path="/top-creatives" element={<TopCreatives />} />
                   <Route path="/pixel-events" element={<PixelEvents />} />

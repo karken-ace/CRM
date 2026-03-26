@@ -1,170 +1,178 @@
 import React, { useState, useEffect } from 'react';
 import { apiService } from '../services/api';
-import { Agent, MetaCampaign, MetaAdSet } from '../types';
+import { MetaCampaign } from '../types';
+import { useAgent } from '../contexts/AgentContext';
+import { useDateRange } from '../contexts/DateRangeContext';
+import CampaignRules from '../components/CampaignRules';
+import AIRuleChatbot from '../components/AIRuleChatbot';
+import { showToast } from '../components/Toast';
 
-const statusStyles: Record<string, string> = {
-  ACTIVE: 'bg-scale-bg text-scale border border-[#C3EBD4]',
-  PAUSED: 'bg-warning-bg text-warning border border-[#F0D98A]',
-  ARCHIVED: 'bg-surface-2 text-text-muted border border-surface-border',
-};
+/* ─── Helpers ────────────────────────────────────────────────────────────── */
+
+function getActionValue(actions: any[], types: string[]): number {
+  if (!actions || !Array.isArray(actions)) return 0;
+  for (const t of types) {
+    const found = actions.find((a: any) => a.action_type === t);
+    if (found) return parseFloat(found.value) || 0;
+  }
+  return 0;
+}
+
+function getResults(m: any): string {
+  if (!m) return '—';
+  const v = getActionValue(m.actions, ['purchase', 'omni_purchase', 'lead', 'offsite_conversion.fb_pixel_purchase', 'link_click']);
+  return v > 0 ? v.toLocaleString() : '—';
+}
+
+function getCostPerResult(m: any): string {
+  if (!m) return '—';
+  const spend = parseFloat(m.spend || '0');
+  const results = getActionValue(m.actions, ['purchase', 'omni_purchase', 'lead', 'offsite_conversion.fb_pixel_purchase', 'link_click']);
+  if (results === 0 || spend === 0) return '—';
+  return `$${(spend / results).toFixed(2)}`;
+}
+
+/* ─── Component ──────────────────────────────────────────────────────────── */
 
 const AdSets: React.FC = () => {
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [selectedAgent, setSelectedAgent] = useState<Agent | null>(null);
+  const { selectedAgent } = useAgent();
+  const { datePreset } = useDateRange();
   const [campaigns, setCampaigns] = useState<MetaCampaign[]>([]);
-  const [selectedCampaign, setSelectedCampaign] = useState<MetaCampaign | null>(null);
-  const [adSets, setAdSets] = useState<MetaAdSet[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [campaignFilter, setCampaignFilter] = useState<string>('all');
+  const [search, setSearch] = useState('');
+  const [updatingAdSets, setUpdatingAdSets] = useState<Set<string>>(new Set());
+  const [showChatbot, setShowChatbot] = useState(false);
+  const [chatbotCampaign, setChatbotCampaign] = useState<any>(null);
+  const [rulesRefreshToken, setRulesRefreshToken] = useState(0);
 
-  // Fetch agents
   useEffect(() => {
-    const fetchAgents = async () => {
-      try {
-        const res = await apiService.getAgents();
-        const list = Array.isArray(res.data) ? res.data : [];
-        setAgents(list);
-        if (list.length > 0) setSelectedAgent(list[0]);
-        else setLoading(false);
-      } catch {
-        setError('Failed to fetch agents');
-        setLoading(false);
-      }
-    };
-    fetchAgents();
-  }, []);
-
-  // Fetch campaigns when agent changes
-  useEffect(() => {
-    if (!selectedAgent) return;
-    const fetchCampaigns = async () => {
-      setLoading(true);
-      try {
-        const res = await apiService.getMetaCampaigns(selectedAgent.id);
-        const list = Array.isArray(res.data) ? res.data : res.data?.campaigns || [];
+    if (!selectedAgent) { setLoading(false); return; }
+    setLoading(true);
+    apiService.getHierarchicalCampaigns(selectedAgent.id, datePreset)
+      .then(res => {
+        const list = res.data?.data?.campaigns || res.data?.campaigns || [];
         setCampaigns(list);
-        if (list.length > 0) setSelectedCampaign(list[0]);
-        else setLoading(false);
-      } catch {
-        setError('Failed to fetch campaigns');
-        setLoading(false);
-      }
-    };
-    fetchCampaigns();
-  }, [selectedAgent]);
+      })
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, [selectedAgent, datePreset]);
 
-  // Fetch ad sets when campaign changes
-  useEffect(() => {
-    if (!selectedAgent || !selectedCampaign) return;
-    const fetchAdSets = async () => {
-      setLoading(true);
-      try {
-        const res = await apiService.getCampaignAdSets(selectedAgent.id, selectedCampaign.id);
-        const list = res.data?.ad_sets || res.data?.data || (Array.isArray(res.data) ? res.data : []);
-        setAdSets(list);
-      } catch {
-        setError('Failed to fetch ad sets');
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchAdSets();
-  }, [selectedAgent, selectedCampaign]);
+  const allAdSets = campaigns.flatMap(c =>
+    (c.ad_sets || []).map((as: any) => ({ ...as, campaignName: c.name, campaignId: c.id }))
+  );
+
+  const filtered = allAdSets.filter(as => {
+    if (campaignFilter !== 'all' && as.campaignId !== campaignFilter) return false;
+    if (search && !as.name.toLowerCase().includes(search.toLowerCase()) && !as.campaignName.toLowerCase().includes(search.toLowerCase())) return false;
+    return true;
+  });
+
+  const handleStatusToggle = async (adSet: any) => {
+    if (!selectedAgent || updatingAdSets.has(adSet.id)) return;
+    const newStatus = adSet.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE';
+    setUpdatingAdSets(prev => new Set([...prev, adSet.id]));
+    try {
+      await apiService.updateAdSetStatus(selectedAgent.id, adSet.id, newStatus);
+      setCampaigns(prev => prev.map(c => ({
+        ...c,
+        ad_sets: (c.ad_sets || []).map((as: any) => as.id === adSet.id ? { ...as, status: newStatus, effective_status: newStatus } : as),
+      })));
+      showToast(`${adSet.name} ${newStatus === 'ACTIVE' ? 'activated' : 'paused'}`, 'success');
+    } catch {
+      showToast('Failed to update status', 'error');
+    } finally {
+      setUpdatingAdSets(prev => { const s = new Set(prev); s.delete(adSet.id); return s; });
+    }
+  };
+
+  const openChatbot = () => {
+    const c = campaignFilter !== 'all' ? campaigns.find(c => c.id === campaignFilter) : campaigns[0];
+    if (c) { setChatbotCampaign(c); setShowChatbot(true); }
+  };
 
   if (loading) {
-    return (
-      <div className="flex justify-center items-center min-h-[400px]">
-        <div className="w-8 h-8 rounded-full border-2 border-accent border-t-transparent animate-spin" />
-      </div>
-    );
-  }
-
-  if (error && agents.length === 0) {
-    return (
-      <div className="p-4 bg-critical-bg border border-[#F5CECE] text-critical rounded-xl text-sm">
-        {error}
-      </div>
-    );
+    return <div className="flex justify-center items-center min-h-[300px]"><div className="w-8 h-8 rounded-full border-2 border-[#111110] border-t-transparent animate-spin" /></div>;
   }
 
   return (
-    <div>
-      {/* Campaign selector */}
-      {campaigns.length > 1 && (
-        <div className="mb-4">
-          <select
-            value={selectedCampaign?.id || ''}
-            onChange={(e) => {
-              const c = campaigns.find(c => c.id === e.target.value);
-              if (c) setSelectedCampaign(c);
-            }}
-            className="input max-w-xs"
-          >
-            {campaigns.map(c => (
-              <option key={c.id} value={c.id}>{c.name}</option>
-            ))}
-          </select>
+    <div className={showChatbot ? 'pr-96' : ''}>
+      {/* Toolbar */}
+      <div className="flex items-center gap-3 mb-5 flex-wrap">
+        <div className="flex items-center gap-2 py-[9px] px-[14px] bg-white border border-[#E8E7E3] rounded-[10px] flex-1 max-w-[280px]">
+          <span className="text-[#AEADA8]">🔍</span>
+          <input type="text" placeholder="Search ad sets…" value={search} onChange={e => setSearch(e.target.value)}
+            className="border-none outline-none text-[13.5px] text-[#111110] bg-transparent w-full placeholder:text-[#AEADA8]" />
         </div>
-      )}
-
-      {/* Ad Sets table */}
-      <div className="card overflow-hidden">
-        <div className="px-6 py-4 border-b border-surface-border">
-          <h2 className="font-display text-base font-bold">
-            Ad Sets {selectedCampaign ? `— ${selectedCampaign.name}` : ''}
-          </h2>
-          <p className="text-xs text-text-muted mt-1">{adSets.length} ad set{adSets.length !== 1 ? 's' : ''}</p>
-        </div>
-
-        {adSets.length === 0 ? (
-          <div className="p-8 text-center text-text-muted text-sm">
-            No ad sets found for this campaign.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-surface-border bg-surface-2">
-                  <th className="text-left px-6 py-3 text-[11px] uppercase tracking-[0.07em] text-text-muted font-medium">Name</th>
-                  <th className="text-left px-4 py-3 text-[11px] uppercase tracking-[0.07em] text-text-muted font-medium">Status</th>
-                  <th className="text-right px-4 py-3 text-[11px] uppercase tracking-[0.07em] text-text-muted font-medium">Daily Budget</th>
-                  <th className="text-right px-4 py-3 text-[11px] uppercase tracking-[0.07em] text-text-muted font-medium">Spend</th>
-                  <th className="text-right px-4 py-3 text-[11px] uppercase tracking-[0.07em] text-text-muted font-medium">Impressions</th>
-                  <th className="text-right px-6 py-3 text-[11px] uppercase tracking-[0.07em] text-text-muted font-medium">Clicks</th>
-                </tr>
-              </thead>
-              <tbody>
-                {adSets.map((adSet) => {
-                  const metrics = adSet.performance_metrics || {};
-                  const status = adSet.effective_status || adSet.status || 'UNKNOWN';
-                  return (
-                    <tr key={adSet.id} className="border-b border-surface-border hover:bg-surface-2/50 transition-colors">
-                      <td className="px-6 py-3 font-medium text-text-primary">{adSet.name}</td>
-                      <td className="px-4 py-3">
-                        <span className={`inline-block text-[10px] font-bold px-2 py-[2px] rounded uppercase tracking-wider ${statusStyles[status] || statusStyles.ARCHIVED}`}>
-                          {status}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-right text-text-secondary">
-                        {adSet.daily_budget ? `$${(adSet.daily_budget / 100).toFixed(2)}` : '—'}
-                      </td>
-                      <td className="px-4 py-3 text-right text-text-secondary">
-                        {metrics.spend ? `$${parseFloat(metrics.spend).toFixed(2)}` : '—'}
-                      </td>
-                      <td className="px-4 py-3 text-right text-text-secondary">
-                        {metrics.impressions ? parseInt(metrics.impressions).toLocaleString() : '—'}
-                      </td>
-                      <td className="px-6 py-3 text-right text-text-secondary">
-                        {metrics.clicks ? parseInt(metrics.clicks).toLocaleString() : '—'}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+        <select value={campaignFilter} onChange={e => setCampaignFilter(e.target.value)}
+          className="py-[7px] px-[14px] bg-white border border-[#E8E7E3] rounded-[9px] text-[13px] text-[#6B6A66] cursor-pointer outline-none max-w-[220px]">
+          <option value="all">All Campaigns</option>
+          {campaigns.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+        <button onClick={openChatbot}
+          className="ml-auto py-[9px] px-4 rounded-[10px] text-[13px] font-semibold cursor-pointer border-none text-white transition-opacity hover:opacity-[0.85]"
+          style={{ background: 'linear-gradient(135deg, #7C3AED, #6D28D9)' }}>
+          ✦ Create Rule with AI
+        </button>
+        <div className="text-[13px] text-[#AEADA8]">{filtered.length} ad set{filtered.length !== 1 ? 's' : ''}</div>
       </div>
+
+      {/* Table */}
+      <div className="card overflow-hidden mb-6">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left">
+            <thead>
+              <tr className="border-b border-[#E8E7E3]">
+                {['Ad Set', 'Campaign', 'Status', 'Budget', 'Results', 'Impressions', 'Cost/Result', 'Amount Spent'].map(h => (
+                  <th key={h} className="px-5 py-3 text-[11px] font-semibold uppercase tracking-[0.07em] text-[#AEADA8] whitespace-nowrap">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.length === 0 ? (
+                <tr><td colSpan={8} className="px-5 py-12 text-center text-[#AEADA8] text-[13px]">No ad sets found</td></tr>
+              ) : filtered.map(as => {
+                const m = as.performance_metrics;
+                const isUpdating = updatingAdSets.has(as.id);
+                const isActive = as.status === 'ACTIVE';
+                const budget = as.daily_budget ? `$${(parseFloat(String(as.daily_budget)) > 1000 ? parseFloat(String(as.daily_budget)) / 100 : parseFloat(String(as.daily_budget))).toFixed(0)}/day` : '—';
+                return (
+                  <tr key={as.id} className="border-b border-[#E8E7E3] hover:bg-[#FAFAF9] transition-colors">
+                    <td className="px-5 py-[14px]">
+                      <div className="text-[13.5px] font-semibold text-[#111110]">{as.name}</div>
+                      <div className="text-[11.5px] text-[#AEADA8] mt-[2px]">{as.optimization_goal || '—'}</div>
+                    </td>
+                    <td className="px-5 py-[14px] text-[12px] text-[#6B6A66] max-w-[140px] truncate">{as.campaignName}</td>
+                    <td className="px-5 py-[14px]">
+                      <button onClick={() => handleStatusToggle(as)} disabled={isUpdating}
+                        className={`relative w-[42px] h-[22px] rounded-full transition-colors cursor-pointer border-none ${isActive ? 'bg-[#16A34A]' : 'bg-[#D4D3CE]'} ${isUpdating ? 'opacity-50' : ''}`}>
+                        <span className={`absolute top-[2px] w-[18px] h-[18px] rounded-full bg-white shadow-sm transition-transform ${isActive ? 'left-[22px]' : 'left-[2px]'}`} />
+                      </button>
+                    </td>
+                    <td className="px-5 py-[14px] text-[13px] font-medium">{budget}</td>
+                    <td className="px-5 py-[14px] text-[13.5px] font-semibold">{getResults(m)}</td>
+                    <td className="px-5 py-[14px] text-[13px] text-[#6B6A66]">{m?.impressions ? parseInt(m.impressions).toLocaleString() : '—'}</td>
+                    <td className="px-5 py-[14px] text-[13.5px] font-semibold">{getCostPerResult(m)}</td>
+                    <td className="px-5 py-[14px] text-[13.5px] font-semibold">{m?.spend ? `$${parseFloat(m.spend).toFixed(2)}` : '—'}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Rules Section */}
+      <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-3 mt-8">Automation Rules</div>
+      <div className="card p-5">
+        {selectedAgent && <CampaignRules agentId={selectedAgent.id} campaigns={campaigns} refreshToken={rulesRefreshToken} />}
+      </div>
+
+      {/* AI Rule Chatbot */}
+      {showChatbot && chatbotCampaign && selectedAgent && (
+        <AIRuleChatbot isOpen={showChatbot} onClose={() => setShowChatbot(false)} agentId={selectedAgent.id}
+          campaignId={chatbotCampaign.id} campaignName={chatbotCampaign.name} onRuleCreated={() => setRulesRefreshToken(t => t + 1)} />
+      )}
     </div>
   );
 };

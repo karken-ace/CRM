@@ -26,12 +26,25 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({ isOpen, onClose, agentId }) =
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(true);
+  const [campaignId, setCampaignId] = useState<string>('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
+  // Fetch campaigns to get a valid campaignId for analysis
+  useEffect(() => {
+    if (isOpen && agentId && !campaignId) {
+      apiService.getHierarchicalCampaigns(agentId, 'last_7d')
+        .then(res => {
+          const campaigns = res.data?.data?.campaigns || res.data?.campaigns || [];
+          const active = campaigns.find((c: any) => c.effective_status === 'ACTIVE' || c.status === 'ACTIVE') || campaigns[0];
+          if (active) setCampaignId(active.id);
+        })
+        .catch(() => { /* silently fail — will show message */ });
+    }
+  }, [isOpen, agentId]);
+
   useEffect(() => {
     if (isOpen && messages.length === 0) {
-      // Add welcome message
       setTimeout(() => {
         setMessages([{
           id: '1',
@@ -64,9 +77,8 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({ isOpen, onClose, agentId }) =
     setLoading(true);
 
     try {
-      // Use optimization analysis endpoint to generate insights
-      if (agentId) {
-        const res = await apiService.runOptimizationAnalysis(agentId, '', ['all'], false);
+      if (agentId && campaignId) {
+        const res = await apiService.runOptimizationAnalysis(agentId, campaignId, ['all'], false);
         const data = res.data;
         const recs = data?.recommendations || data?.results?.recommendations || [];
         const summary = data?.summary || {};
@@ -102,11 +114,18 @@ const AIChatPanel: React.FC<AIChatPanelProps> = ({ isOpen, onClose, agentId }) =
           content: response,
           timestamp: new Date(),
         }]);
-      } else {
+      } else if (!agentId) {
         setMessages(prev => [...prev, {
           id: (Date.now() + 1).toString(),
           role: 'ai',
           content: 'No agent connected. Please select a store from the sidebar first.',
+          timestamp: new Date(),
+        }]);
+      } else {
+        setMessages(prev => [...prev, {
+          id: (Date.now() + 1).toString(),
+          role: 'ai',
+          content: 'No campaigns found yet. Make sure your Meta account has active campaigns and try again.',
           timestamp: new Date(),
         }]);
       }
