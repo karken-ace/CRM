@@ -67,59 +67,6 @@ const sortOptions = [
   { value: 'ctr', label: 'Sort: CTR' },
 ];
 
-/* ─── Showcase data (used when no real ads are returned) ─────────────────── */
-
-const SHOWCASE_CREATIVES: CreativeData[] = [
-  {
-    id: 'demo-1', rank: 1, name: 'UGC_Summer_v4', campaignName: 'Prospecting — US', adSetName: 'Broad 18-65',
-    format: 'Video', status: 'top', roas: 3.8, hookRate: 62, ctr: 3.2, spend: 2410, purchases: 63,
-    frequency: 1.8, impressions: 142000, createdTime: new Date(Date.now() - 3 * 86400000).toISOString(),
-    thumbnailUrl: 'https://images.unsplash.com/photo-1612817288484-6f916006741a?w=600&h=400&fit=crop', trend: 'up',
-  },
-  {
-    id: 'demo-2', rank: 2, name: 'Video_Testimonial_1', campaignName: 'Prospecting — US', adSetName: 'Lookalike 1%',
-    format: 'Video', status: 'new', roas: 2.9, hookRate: 55, ctr: 2.6, spend: 410, purchases: 14,
-    frequency: 1.2, impressions: 38000, createdTime: new Date(Date.now() - 1 * 86400000).toISOString(),
-    thumbnailUrl: 'https://images.unsplash.com/photo-1598440947619-2c35fc9aa908?w=600&h=400&fit=crop', trend: 'up',
-  },
-  {
-    id: 'demo-3', rank: 3, name: 'DPA_RetargetFeed', campaignName: 'DPA — Cart Abandoners', adSetName: 'ATC 7D',
-    format: 'Dynamic', status: 'top', roas: 5.1, hookRate: null, ctr: 5.8, spend: 660, purchases: 38,
-    frequency: 2.4, impressions: 28000, createdTime: new Date(Date.now() - 6 * 86400000).toISOString(),
-    thumbnailUrl: 'https://images.unsplash.com/photo-1522335789203-aabd1fc54bc9?w=600&h=400&fit=crop', trend: 'up',
-  },
-  {
-    id: 'demo-4', rank: 4, name: 'Carousel_BFCM', campaignName: 'Prospecting — CA/AU', adSetName: 'Interest Beauty',
-    format: 'Carousel', status: 'fading', roas: 2.4, hookRate: null, ctr: 1.8, spend: 3120, purchases: 130,
-    frequency: 3.6, impressions: 210000, createdTime: new Date(Date.now() - 9 * 86400000).toISOString(),
-    thumbnailUrl: 'https://images.unsplash.com/photo-1596462502278-27bfdc403348?w=600&h=400&fit=crop', trend: 'down',
-  },
-  {
-    id: 'demo-5', rank: 5, name: 'Reels_Tutorial_v2', campaignName: 'Prospecting — US', adSetName: 'Broad Women 25-44',
-    format: 'Video', status: 'fading', roas: 2.1, hookRate: 48, ctr: 2.2, spend: 890, purchases: 42,
-    frequency: 3.2, impressions: 95000, createdTime: new Date(Date.now() - 5 * 86400000).toISOString(),
-    thumbnailUrl: 'https://images.unsplash.com/photo-1570172619644-dfd03ed5d881?w=600&h=400&fit=crop', trend: 'down',
-  },
-  {
-    id: 'demo-6', rank: 6, name: 'Static_Promo_v2', campaignName: 'Retargeting — Global', adSetName: 'Website Visitors 30D',
-    format: 'Image', status: 'kill', roas: 1.2, hookRate: 18, ctr: 0.9, spend: 1840, purchases: 22,
-    frequency: 4.9, impressions: 184000, createdTime: new Date(Date.now() - 14 * 86400000).toISOString(),
-    thumbnailUrl: 'https://images.unsplash.com/photo-1556228578-8c89e6adf883?w=600&h=400&fit=crop', trend: 'down',
-  },
-  {
-    id: 'demo-7', rank: 7, name: 'Story_Countdown_v1', campaignName: 'Retargeting — Global', adSetName: 'ATC 3D',
-    format: 'Video', status: 'top', roas: 3.1, hookRate: 44, ctr: 2.8, spend: 540, purchases: 30,
-    frequency: 1.9, impressions: 42000, createdTime: new Date(Date.now() - 4 * 86400000).toISOString(),
-    thumbnailUrl: 'https://images.unsplash.com/photo-1631730486784-74757bcc9bb6?w=600&h=400&fit=crop', trend: 'up',
-  },
-  {
-    id: 'demo-8', rank: 8, name: 'UGC_Comparison_v1', campaignName: 'Prospecting — CA/AU', adSetName: 'Lookalike 2%',
-    format: 'Video', status: 'fading', roas: 1.8, hookRate: 38, ctr: 1.4, spend: 680, purchases: 38,
-    frequency: 3.8, impressions: 78000, createdTime: new Date(Date.now() - 7 * 86400000).toISOString(),
-    thumbnailUrl: 'https://images.unsplash.com/photo-1607748851687-ba9a10438621?w=600&h=400&fit=crop', trend: 'down',
-  },
-];
-
 /* ─── Component ──────────────────────────────────────────────────────────── */
 
 const TopCreatives: React.FC = () => {
@@ -137,7 +84,7 @@ const TopCreatives: React.FC = () => {
 
   // Fetch and process data
   useEffect(() => {
-    if (!selectedAgent) { setAllCreatives(SHOWCASE_CREATIVES); setLoading(false); return; }
+    if (!selectedAgent) { setLoading(false); return; }
     const fetch = async () => {
       setLoading(true);
       try {
@@ -188,7 +135,7 @@ const TopCreatives: React.FC = () => {
                 frequency: freq,
                 impressions,
                 createdTime: ad.created_time,
-                thumbnailUrl: undefined, // Meta doesn't return thumbnail URLs via Marketing API
+                thumbnailUrl: ad.creative?.thumbnail_url || ad.creative?.image_url || undefined,
                 trend,
               });
             }
@@ -199,15 +146,9 @@ const TopCreatives: React.FC = () => {
         ads.sort((a, b) => b.roas - a.roas || b.spend - a.spend);
         ads.forEach((ad, i) => { ad.rank = i + 1; });
 
-        // If real data is available, use it; otherwise use showcase data
-        if (ads.length > 0) {
-          setAllCreatives(ads);
-        } else {
-          setAllCreatives(SHOWCASE_CREATIVES);
-        }
+        setAllCreatives(ads);
       } catch {
-        // On error, show showcase data so the UI is always populated
-        setAllCreatives(SHOWCASE_CREATIVES);
+        showToast('Failed to fetch creatives', 'error');
       } finally {
         setLoading(false);
       }

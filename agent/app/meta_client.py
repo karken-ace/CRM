@@ -268,7 +268,7 @@ class MetaAPIClient:
             f"adsets{{id,name,status,effective_status,daily_budget,lifetime_budget,optimization_goal,created_time,updated_time,"
             f"targeting,bid_strategy,pacing_type,"
             f"insights{{{insight_fields}}},"
-            f"ads{{id,name,status,effective_status,creative{{id,name,object_story_spec,asset_feed_spec}},created_time,updated_time,"
+            f"ads{{id,name,status,effective_status,creative{{id,name,thumbnail_url,image_url,image_hash,object_story_spec,asset_feed_spec}},created_time,updated_time,"
             f"insights{{{insight_fields}}}}}}}"
         )
         
