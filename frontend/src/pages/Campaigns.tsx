@@ -38,6 +38,28 @@ function getCostPerResult(metrics: Record<string, any> | undefined): string {
   return `$${(spend / results).toFixed(2)}`;
 }
 
+/** Aggregate metrics from ad sets when campaign-level metrics are empty */
+function aggregateCampaignMetrics(campaign: any): Record<string, any> | undefined {
+  // If campaign has its own metrics, use those
+  if (campaign.performance_metrics?.spend) return campaign.performance_metrics;
+  // Otherwise aggregate from ad sets
+  const adSets = (campaign.ad_sets || []).map((as: any) => as.performance_metrics).filter((m: any) => m && m.spend);
+  if (adSets.length === 0) return undefined;
+  const aggregated: Record<string, any> = {
+    spend: String(adSets.reduce((s: number, m: any) => s + parseFloat(m.spend || '0'), 0)),
+    impressions: String(adSets.reduce((s: number, m: any) => s + parseInt(m.impressions || '0'), 0)),
+    clicks: String(adSets.reduce((s: number, m: any) => s + parseInt(m.clicks || '0'), 0)),
+    reach: String(adSets.reduce((s: number, m: any) => s + parseInt(m.reach || '0'), 0)),
+    actions: adSets.flatMap((m: any) => m.actions || []),
+    action_values: adSets.flatMap((m: any) => m.action_values || []),
+    landing_page_views: String(adSets.reduce((s: number, m: any) => s + parseInt(m.landing_page_views || '0'), 0)),
+  };
+  const imp = parseInt(aggregated.impressions);
+  const clk = parseInt(aggregated.clicks);
+  aggregated.ctr = imp > 0 ? String((clk / imp) * 100) : '0';
+  return aggregated;
+}
+
 const statusColors: Record<string, string> = {
   ACTIVE: 'bg-[#F0FDF4] text-[#16A34A]',
   PAUSED: 'bg-[#F7F7F5] text-[#6B6A66]',
@@ -111,7 +133,8 @@ const Campaigns: React.FC = () => {
               {filtered.length === 0 ? (
                 <tr><td colSpan={8} className="px-5 py-12 text-center text-[#AEADA8] text-[13px]">No campaigns found</td></tr>
               ) : filtered.map(c => {
-                const m = c.performance_metrics;
+                // Aggregate metrics from ad sets (Meta returns metrics at ad_set level, not campaign level)
+                const m = aggregateCampaignMetrics(c);
                 return (
                   <tr key={c.id} className="border-b border-[#E8E7E3] hover:bg-[#FAFAF9] transition-colors cursor-pointer">
                     <td className="px-5 py-[14px]">

@@ -1,12 +1,20 @@
 import json
 import hmac
 import hashlib
+import time
 import requests
 import logging
 from typing import Dict, List, Optional, Any
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+# Rate limit constants
+MAX_RETRIES = 3
+INITIAL_BACKOFF = 60        # seconds — Meta recommends waiting at least 1 minute
+BACKOFF_MULTIPLIER = 2      # exponential: 60s, 120s, 240s
+CACHE_TTL = 60              # seconds — cache API responses to reduce duplicate calls
+THROTTLE_THRESHOLD = 75     # start throttling at 75% usage
 
 class MetaAPIClient:
     """Client for interacting with Meta's Marketing API"""
@@ -20,6 +28,8 @@ class MetaAPIClient:
         self.app_secret = self.config["meta_api"].get("app_secret", "")
         self.timeout = self.config["meta_api"]["timeout"]
         self.appsecret_proof = self._generate_appsecret_proof()
+        self._cache: Dict[str, Any] = {}           # {url: {"data": ..., "ts": time.time()}}
+        self._usage_pct: float = 0.0                # current API usage percentage from Meta headers
 
     def _generate_appsecret_proof(self) -> str:
         """Generate appsecret_proof for Meta API requests.
@@ -49,37 +59,126 @@ class MetaAPIClient:
             raise
     
     def _make_request(self, endpoint: str, method: str = "GET", data: Optional[Dict] = None) -> Dict[str, Any]:
-        """Make a request to Meta's API"""
+        """Make a request to Meta's API with retry, backoff, and caching.
+
+        - GET requests are cached for CACHE_TTL seconds to reduce duplicate calls.
+        - Rate limit errors (code 80004) trigger exponential backoff retries.
+        - Monitors x-business-use-case-usage header to proactively throttle.
+        Ref: https://developers.facebook.com/docs/graph-api/overview/rate-limiting#ads-management
+        """
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
 
-        # Use access_token as query param (more reliable for Meta API) + appsecret_proof
         separator = "&" if "?" in url else "?"
         url = f"{url}{separator}access_token={self.access_token}"
         if self.appsecret_proof:
             url = f"{url}&appsecret_proof={self.appsecret_proof}"
 
-        headers = {
-            "Content-Type": "application/json"
-        }
+        # Cache check for GET requests
+        if method == "GET":
+            cached = self._cache.get(url)
+            if cached and (time.time() - cached["ts"]) < CACHE_TTL:
+                logger.debug(f"Cache hit for {endpoint}")
+                return cached["data"]
 
+        # Proactive throttle: if Meta says we're near the limit, wait before calling
+        if self._usage_pct >= THROTTLE_THRESHOLD:
+            wait = 30 if self._usage_pct < 90 else 60
+            logger.warning(f"API usage at {self._usage_pct:.0f}%, throttling for {wait}s")
+            time.sleep(wait)
+
+        headers = {"Content-Type": "application/json"}
+        last_error = None
+
+        for attempt in range(MAX_RETRIES + 1):
+            try:
+                if method == "GET":
+                    response = requests.get(url, headers=headers, timeout=self.timeout)
+                elif method == "POST":
+                    response = requests.post(url, headers=headers, json=data, timeout=self.timeout)
+                elif method == "PUT":
+                    response = requests.put(url, headers=headers, json=data, timeout=self.timeout)
+                elif method == "DELETE":
+                    response = requests.delete(url, headers=headers, timeout=self.timeout)
+                else:
+                    raise ValueError(f"Unsupported HTTP method: {method}")
+
+                # Parse Meta's rate limit usage headers
+                self._parse_usage_headers(response)
+
+                # Check for rate limit error before raise_for_status
+                if response.status_code in (400, 429):
+                    try:
+                        body = response.json()
+                        error = body.get("error", {})
+                        error_code = error.get("code")
+                        error_subcode = error.get("error_subcode")
+
+                        if error_code == 80004 or error_subcode == 2446079 or response.status_code == 429:
+                            backoff = INITIAL_BACKOFF * (BACKOFF_MULTIPLIER ** attempt)
+                            logger.warning(
+                                f"Rate limited (code={error_code}, subcode={error_subcode}). "
+                                f"Attempt {attempt + 1}/{MAX_RETRIES + 1}. Waiting {backoff}s..."
+                            )
+                            last_error = Exception(f"Rate limited: {error.get('message', 'Too many calls')}")
+                            if attempt < MAX_RETRIES:
+                                time.sleep(backoff)
+                                continue
+                            else:
+                                raise last_error
+                    except (ValueError, KeyError):
+                        pass
+
+                response.raise_for_status()
+                result = response.json()
+
+                # Cache successful GET responses
+                if method == "GET":
+                    self._cache[url] = {"data": result, "ts": time.time()}
+
+                return result
+
+            except requests.exceptions.RequestException as e:
+                last_error = e
+                if attempt < MAX_RETRIES and (
+                    isinstance(e, requests.exceptions.ConnectionError)
+                    or (hasattr(e, 'response') and e.response is not None and e.response.status_code >= 500)
+                ):
+                    backoff = INITIAL_BACKOFF * (BACKOFF_MULTIPLIER ** attempt)
+                    logger.warning(f"Request failed ({e}). Retrying in {backoff}s (attempt {attempt + 1}/{MAX_RETRIES + 1})")
+                    time.sleep(backoff)
+                    continue
+                logger.error(f"API request failed: {e}")
+                raise
+
+        raise last_error or Exception("Max retries exceeded")
+
+    def _parse_usage_headers(self, response: requests.Response) -> None:
+        """Parse Meta's rate limit usage headers to track current usage percentage.
+        Ref: https://developers.facebook.com/docs/graph-api/overview/rate-limiting#ads-management
+        """
+        usage_header = response.headers.get("x-business-use-case-usage") or response.headers.get("x-app-usage")
+        if not usage_header:
+            return
         try:
-            if method == "GET":
-                response = requests.get(url, headers=headers, timeout=self.timeout)
-            elif method == "POST":
-                response = requests.post(url, headers=headers, json=data, timeout=self.timeout)
-            elif method == "PUT":
-                response = requests.put(url, headers=headers, json=data, timeout=self.timeout)
-            elif method == "DELETE":
-                response = requests.delete(url, headers=headers, timeout=self.timeout)
-            else:
-                raise ValueError(f"Unsupported HTTP method: {method}")
+            usage_data = json.loads(usage_header)
+            if isinstance(usage_data, dict):
+                for _key, entries in usage_data.items():
+                    if isinstance(entries, list) and entries:
+                        entry = entries[0]
+                        self._usage_pct = max(
+                            entry.get("call_count", 0),
+                            entry.get("total_cputime", 0),
+                            entry.get("total_time", 0),
+                        )
+                        if self._usage_pct >= THROTTLE_THRESHOLD:
+                            logger.warning(f"Meta API usage: {self._usage_pct:.0f}% (threshold: {THROTTLE_THRESHOLD}%)")
+                        break
+        except (json.JSONDecodeError, TypeError, AttributeError):
+            pass
 
-            response.raise_for_status()
-            return response.json()
-            
-        except requests.exceptions.RequestException as e:
-            logger.error(f"API request failed: {e}")
-            raise
+    def clear_cache(self) -> None:
+        """Clear all cached API responses."""
+        self._cache.clear()
     
     def get_app_info(self) -> Dict[str, Any]:
         """Get information about the Meta app"""
@@ -262,20 +361,22 @@ class MetaAPIClient:
             "video_p75_watched_actions,video_p100_watched_actions,"
             "inline_link_clicks,outbound_clicks,landing_page_views"
         )
+        # Use .date_preset() modifier on nested insights fields so Meta knows which date range
+        # to use for metrics. Without this, Meta returns empty insights arrays.
+        # Ref: https://developers.facebook.com/docs/marketing-api/insights/parameters/v22.0
         fields = (
             f"id,name,status,objective,created_time,updated_time,daily_budget,lifetime_budget,"
-            f"insights{{{insight_fields}}},"
+            f"insights.date_preset({date_preset}){{{insight_fields}}},"
             f"adsets{{id,name,status,effective_status,daily_budget,lifetime_budget,optimization_goal,created_time,updated_time,"
             f"targeting,bid_strategy,pacing_type,"
-            f"insights{{{insight_fields}}},"
+            f"insights.date_preset({date_preset}){{{insight_fields}}},"
             f"ads{{id,name,status,effective_status,creative{{id,name,thumbnail_url,image_url,image_hash,object_story_spec,asset_feed_spec}},created_time,updated_time,"
-            f"insights{{{insight_fields}}}}}}}"
+            f"insights.date_preset({date_preset}){{{insight_fields}}}}}}}"
         )
-        
+
         params = {
             "limit": limit,
             "fields": fields,
-            "date_preset": date_preset  # Pass date_preset as a query parameter for insights
         }
         
         try:

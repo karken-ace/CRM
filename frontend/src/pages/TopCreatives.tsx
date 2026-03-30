@@ -97,8 +97,17 @@ const TopCreatives: React.FC = () => {
 
         for (const campaign of campaigns) {
           for (const adSet of (campaign.ad_sets || [])) {
+            // Use ad set metrics as the base — Meta returns metrics at ad_set level, not per-ad
+            const adSetMetrics = adSet.performance_metrics || {};
+            const adSetHasMetrics = !!adSetMetrics.spend;
+            const adCount = (adSet.ads || []).length || 1;
+
             for (const ad of (adSet.ads || [])) {
-              const m = ad.performance_metrics || {};
+              // Use ad's own metrics if available, otherwise use ad set metrics
+              const adOwnMetrics = ad.performance_metrics || {};
+              const hasOwnMetrics = !!adOwnMetrics.spend;
+              const m = hasOwnMetrics ? adOwnMetrics : adSetMetrics;
+
               const spend = parseFloat(m.spend || '0');
               const impressions = parseInt(m.impressions || '0');
               if (spend <= 0 && impressions <= 0) continue;
@@ -119,9 +128,13 @@ const TopCreatives: React.FC = () => {
               const trend = getTrend(roas, ctr, freq);
               const format = guessFormat(ad);
 
+              // When using ad set metrics shared across multiple ads, divide spend/purchases proportionally
+              const spendPerAd = hasOwnMetrics ? spend : spend / adCount;
+              const purchasesPerAd = hasOwnMetrics ? purchases : Math.round(purchases / adCount);
+
               ads.push({
                 id: ad.id,
-                rank: 0, // computed after sorting
+                rank: 0,
                 name: ad.name || 'Unnamed Ad',
                 campaignName: campaign.name || 'Unknown Campaign',
                 adSetName: adSet.name || 'Unknown Ad Set',
@@ -130,13 +143,36 @@ const TopCreatives: React.FC = () => {
                 roas,
                 hookRate,
                 ctr,
-                spend,
-                purchases,
+                spend: spendPerAd,
+                purchases: purchasesPerAd,
                 frequency: freq,
-                impressions,
+                impressions: hasOwnMetrics ? impressions : Math.round(impressions / adCount),
                 createdTime: ad.created_time,
                 thumbnailUrl: ad.creative?.thumbnail_url || ad.creative?.image_url || undefined,
                 trend,
+              });
+            }
+
+            // If ad set has metrics but no ads, create a card for the ad set itself
+            if (adSetHasMetrics && (adSet.ads || []).length === 0) {
+              const spend = parseFloat(adSetMetrics.spend || '0');
+              const impressions = parseInt(adSetMetrics.impressions || '0');
+              const revenue = getActionValue(adSetMetrics.action_values, purchaseTypes);
+              const roas = spend > 0 && revenue > 0 ? revenue / spend : 0;
+              const ctr = parseFloat(adSetMetrics.ctr || '0');
+              const freq = parseFloat(adSetMetrics.frequency || '0');
+              const purchases = getActionValue(adSetMetrics.actions, purchaseTypes);
+
+              ads.push({
+                id: adSet.id,
+                rank: 0,
+                name: adSet.name || 'Unnamed Ad Set',
+                campaignName: campaign.name || 'Unknown Campaign',
+                adSetName: adSet.name || '',
+                format: 'Image',
+                status: getCreativeStatus(roas > 0 ? roas : -1, freq, ctr, spend, 999),
+                roas, hookRate: null, ctr, spend, purchases, frequency: freq, impressions,
+                createdTime: adSet.created_time, thumbnailUrl: undefined, trend: getTrend(roas, ctr, freq),
               });
             }
           }

@@ -58,7 +58,7 @@ const Ads: React.FC = () => {
       .finally(() => setLoading(false));
   }, [selectedAgent, datePreset]);
 
-  // Flatten all ads
+  // Flatten all ads — attach ad set metrics since Meta doesn't return per-ad metrics in nested calls
   const allAds = campaigns.flatMap(c =>
     (c.ad_sets || []).flatMap((as: any) =>
       (as.ads || []).map((ad: any) => ({
@@ -67,6 +67,9 @@ const Ads: React.FC = () => {
         campaignId: c.id,
         adSetName: as.name,
         adSetId: as.id,
+        // Use ad's own metrics if available, otherwise inherit ad set metrics
+        performance_metrics: (ad.performance_metrics && ad.performance_metrics.spend) ? ad.performance_metrics : as.performance_metrics,
+        adSetAdCount: (as.ads || []).length,
       }))
     )
   );

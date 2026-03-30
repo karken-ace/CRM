@@ -83,8 +83,8 @@ function formatNum(n: number): string {
   return n.toLocaleString(undefined, { maximumFractionDigits: 0 });
 }
 
-function getCreativeStatus(ad: any): { status: string; statusClass: string; fatigue: number } {
-  const metrics = ad.performance_metrics || {};
+function getCreativeStatus(ad: any, metricsOverride?: any): { status: string; statusClass: string; fatigue: number } {
+  const metrics = metricsOverride || ad.performance_metrics || {};
   const spend = parseFloat(metrics.spend || '0');
   const freq = parseFloat(metrics.frequency || '0');
   const ctr = parseFloat(metrics.ctr || '0');
@@ -189,35 +189,54 @@ const ActionCenter: React.FC = () => {
   }, [selectedAgent, datePreset]);
 
   // ── Derived stats ──────────────────────────────────────────────
+  // Meta's nested field syntax returns performance_metrics at the ad_set level,
+  // not always at the campaign level. Aggregate from ad sets to be safe.
 
-  const totalSpend = campaigns.reduce((sum, c) => sum + (c.performance_metrics?.spend ? parseFloat(c.performance_metrics.spend) : 0), 0);
-  const totalRevenue = campaigns.reduce((sum, c) => {
-    return sum + getActionValue(c.performance_metrics?.action_values, ['purchase', 'omni_purchase']);
-  }, 0);
-  const totalImpressions = campaigns.reduce((sum, c) => sum + (c.performance_metrics?.impressions ? parseInt(c.performance_metrics.impressions) : 0), 0);
-  const totalClicks = campaigns.reduce((sum, c) => sum + (c.performance_metrics?.clicks ? parseInt(c.performance_metrics.clicks) : 0), 0);
+  const allAdSetsMetrics = campaigns.flatMap(c =>
+    (c.ad_sets || []).map((as: any) => as.performance_metrics).filter((m: any) => m && Object.keys(m).length > 0)
+  );
+
+  // Also check campaign-level metrics as a fallback
+  const getCampaignOrAdSetMetrics = (c: any): any[] => {
+    const campaignM = c.performance_metrics;
+    if (campaignM && campaignM.spend) return [campaignM];
+    return (c.ad_sets || []).map((as: any) => as.performance_metrics).filter((m: any) => m && m.spend);
+  };
+
+  const allMetrics = campaigns.flatMap(getCampaignOrAdSetMetrics);
+
+  const totalSpend = allMetrics.reduce((sum, m) => sum + parseFloat(m.spend || '0'), 0);
+  const totalRevenue = allMetrics.reduce((sum, m) => sum + getActionValue(m.action_values, ['purchase', 'omni_purchase']), 0);
+  const totalImpressions = allMetrics.reduce((sum, m) => sum + parseInt(m.impressions || '0'), 0);
+  const totalClicks = allMetrics.reduce((sum, m) => sum + parseInt(m.clicks || '0'), 0);
   // Meta returns daily_budget in cents — convert to dollars
   const totalDailyBudget = campaigns.reduce((sum, c) => {
-    const budget = c.daily_budget ? parseFloat(String(c.daily_budget)) : 0;
-    return sum + (budget > 1000 ? budget / 100 : budget); // If > 1000, likely cents
+    // Check campaign-level budget first, then sum ad set budgets
+    if (c.daily_budget) {
+      const budget = parseFloat(String(c.daily_budget));
+      return sum + (budget > 1000 ? budget / 100 : budget);
+    }
+    return sum + (c.ad_sets || []).reduce((s: number, as: any) => {
+      const b = as.daily_budget ? parseFloat(String(as.daily_budget)) : 0;
+      return s + (b > 1000 ? b / 100 : b);
+    }, 0);
   }, 0);
-  const totalInlineClicks = campaigns.reduce((sum, c) => sum + (c.performance_metrics?.inline_link_clicks ? parseInt(c.performance_metrics.inline_link_clicks) : 0), 0);
-  const totalLandingViews = campaigns.reduce((sum, c) => sum + (c.performance_metrics?.landing_page_views ? parseInt(c.performance_metrics.landing_page_views) : 0), 0);
+  const totalInlineClicks = allMetrics.reduce((sum, m) => sum + (m.inline_link_clicks ? parseInt(m.inline_link_clicks) : 0), 0);
+  const totalLandingViews = allMetrics.reduce((sum, m) => sum + (m.landing_page_views ? parseInt(m.landing_page_views) : 0), 0);
 
   // Funnel metrics - search both standard and offsite_conversion action types
   const purchaseTypes = ['purchase', 'omni_purchase', 'offsite_conversion.fb_pixel_purchase'];
-  const checkoutTypes = ['initiate_checkout', 'offsite_conversion.fb_pixel_initiate_checkout'];
-  const addToCartTypes = ['add_to_cart', 'offsite_conversion.fb_pixel_add_to_cart'];
-  const viewContentTypes = ['view_content', 'offsite_conversion.fb_pixel_view_content', 'landing_page_view'];
+  const checkoutTypes = ['initiate_checkout', 'offsite_conversion.fb_pixel_initiate_checkout', 'omni_initiated_checkout'];
+  const addToCartTypes = ['add_to_cart', 'offsite_conversion.fb_pixel_add_to_cart', 'omni_add_to_cart'];
+  const viewContentTypes = ['view_content', 'offsite_conversion.fb_pixel_view_content', 'landing_page_view', 'omni_landing_page_view'];
 
-  const totalPurchases = campaigns.reduce((sum, c) => sum + getActionValue(c.performance_metrics?.actions, purchaseTypes), 0);
-  const totalInitCheckout = campaigns.reduce((sum, c) => sum + getActionValue(c.performance_metrics?.actions, checkoutTypes), 0);
-  const totalAddToCart = campaigns.reduce((sum, c) => sum + getActionValue(c.performance_metrics?.actions, addToCartTypes), 0);
-  const totalViewContent = campaigns.reduce((sum, c) => {
-    // Try actions array first, fallback to landing_page_views field
-    const fromActions = getActionValue(c.performance_metrics?.actions, viewContentTypes);
+  const totalPurchases = allMetrics.reduce((sum, m) => sum + getActionValue(m.actions, purchaseTypes), 0);
+  const totalInitCheckout = allMetrics.reduce((sum, m) => sum + getActionValue(m.actions, checkoutTypes), 0);
+  const totalAddToCart = allMetrics.reduce((sum, m) => sum + getActionValue(m.actions, addToCartTypes), 0);
+  const totalViewContent = allMetrics.reduce((sum, m) => {
+    const fromActions = getActionValue(m.actions, viewContentTypes);
     if (fromActions > 0) return sum + fromActions;
-    return sum + (c.performance_metrics?.landing_page_views ? parseInt(c.performance_metrics.landing_page_views) : 0);
+    return sum + (m.landing_page_views ? parseInt(m.landing_page_views) : 0);
   }, 0);
 
   const roas = totalSpend > 0 ? totalRevenue / totalSpend : 0;
@@ -260,21 +279,26 @@ const ActionCenter: React.FC = () => {
   const checkoutDropOff = totalInitCheckout > 0 && totalPurchases > 0 ? Math.round((1 - totalPurchases / totalInitCheckout) * 100) : 0;
 
   // ── Creative performance from ads ──────────────────────────────
+  // Meta returns metrics at ad_set level — use ad set metrics when ad has none
   const allAds: any[] = [];
   for (const c of campaigns) {
     for (const adSet of (c.ad_sets || [])) {
+      const adSetM = adSet.performance_metrics || {};
+      const adSetHasMetrics = !!adSetM.spend;
+      const adCount = (adSet.ads || []).length || 1;
+
       for (const ad of (adSet.ads || [])) {
-        const m = ad.performance_metrics || {};
+        const adOwnM = ad.performance_metrics || {};
+        const hasOwn = !!adOwnM.spend;
+        const m = hasOwn ? adOwnM : adSetM;
+
         const spend = parseFloat(m.spend || '0');
-        // Include ads even with 0 spend if they have impressions (newly launched)
         const impressions = parseInt(m.impressions || '0');
         if (spend <= 0 && impressions <= 0) continue;
 
         const revenue = getActionValue(m.action_values, ['purchase', 'omni_purchase']);
         const adRoas = spend > 0 ? revenue / spend : 0;
 
-        // Hook rate: video_3_sec_watched_actions / impressions * 100
-        // Fallback chain: video_3_sec → video_thruplay → video_30_sec → video_view action
         const video3s = getVideoMetricValue(m.video_3_sec_watched_actions)
           || getVideoMetricValue(m.video_thruplay_watched_actions)
           || getVideoMetricValue(m.video_30_sec_watched_actions)
@@ -282,7 +306,7 @@ const ActionCenter: React.FC = () => {
         const hookRate = impressions > 0 && video3s > 0 ? (video3s / impressions) * 100 : null;
 
         const freq = parseFloat(m.frequency || '0');
-        const { status, statusClass, fatigue } = getCreativeStatus(ad);
+        const { status, statusClass, fatigue } = getCreativeStatus(ad, m);
 
         allAds.push({
           id: ad.id, name: ad.name || 'Unnamed Ad', spend, roas: adRoas,
