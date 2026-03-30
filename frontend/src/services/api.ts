@@ -307,6 +307,14 @@ class ApiService {
     });
   }
 
+  async analyzeCreative(agentId: string, creativeData: any, campaignContext?: any): Promise<{ data: any }> {
+    return this.api.post('/api/optimization-insights/creative-analysis', {
+      agent_id: agentId,
+      creative_data: creativeData,
+      campaign_context: campaignContext,
+    });
+  }
+
   async updateCampaignConfig(
     agentId: string,
     campaignId: string,

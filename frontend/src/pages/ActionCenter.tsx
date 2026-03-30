@@ -153,34 +153,64 @@ const ActionCenter: React.FC = () => {
         const campaignList = rawData?.data?.campaigns || rawData?.campaigns || [];
         setCampaigns(campaignList);
 
-        const activeCampaign = campaignList.find((c: any) =>
-          c.effective_status === 'ACTIVE' || c.status === 'ACTIVE'
-        ) || campaignList[0];
+        // Find all campaigns that have ad sets with performance data
+        const campaignsWithData = campaignList.filter((c: any) =>
+          (c.ad_sets || []).some((as: any) => as.performance_metrics?.spend)
+        );
+        const primaryCampaign = campaignsWithData[0] || campaignList[0];
 
-        if (activeCampaign) {
-          const [optRes, notifRes, dailyRes, ageRes, pixelRes] = await Promise.allSettled([
-            apiService.runOptimizationAnalysis(selectedAgent.id, activeCampaign.id, ['all'], false),
-            apiService.getNotifications(selectedAgent.id),
-            apiService.getDailyBreakdown(selectedAgent.id, activeCampaign.id, datePreset),
-            apiService.getAgeGenderBreakdown(selectedAgent.id, activeCampaign.id, datePreset),
-            apiService.getPixelQuality(selectedAgent.id),
-          ]);
-          if (optRes.status === 'fulfilled') setOptimization(optRes.value.data);
-          if (notifRes.status === 'fulfilled') {
-            const notifs = notifRes.value.data;
-            setNotifications(Array.isArray(notifs) ? notifs : []);
+        // Run optimization analysis against ALL campaigns with data (merge recommendations)
+        const optPromises = campaignsWithData.length > 0
+          ? campaignsWithData.map((c: any) =>
+              apiService.runOptimizationAnalysis(selectedAgent.id, c.id, ['all'], false).catch(() => null)
+            )
+          : [];
+
+        const [notifRes, dailyRes, ageRes, pixelRes, ...optResults] = await Promise.allSettled([
+          apiService.getNotifications(selectedAgent.id),
+          primaryCampaign ? apiService.getDailyBreakdown(selectedAgent.id, primaryCampaign.id, datePreset) : Promise.resolve({ data: {} }),
+          primaryCampaign ? apiService.getAgeGenderBreakdown(selectedAgent.id, primaryCampaign.id, datePreset) : Promise.resolve({ data: {} }),
+          apiService.getPixelQuality(selectedAgent.id),
+          ...optPromises,
+        ]);
+
+        // Merge optimization recommendations from all campaigns
+        const allRecommendations: any[] = [];
+        let mergedSummary: any = {};
+        for (const optRes of optResults) {
+          if (optRes.status === 'fulfilled' && optRes.value?.data) {
+            const data = optRes.value.data;
+            const recs = data?.recommendations || data?.results?.recommendations || [];
+            allRecommendations.push(...recs);
+            if (data?.summary) {
+              mergedSummary = {
+                ...mergedSummary,
+                total_estimated_savings: (mergedSummary.total_estimated_savings || 0) + (data.summary.total_estimated_savings || 0),
+                total_estimated_revenue_increase: (mergedSummary.total_estimated_revenue_increase || 0) + (data.summary.total_estimated_revenue_increase || 0),
+                critical_issues: (mergedSummary.critical_issues || 0) + (data.summary.critical_issues || 0),
+                opportunities: (mergedSummary.opportunities || 0) + (data.summary.opportunities || 0),
+              };
+            }
           }
-          if (dailyRes.status === 'fulfilled') {
-            const dd = dailyRes.value.data?.daily_data || [];
-            setDailyData(dd);
-          }
-          if (ageRes.status === 'fulfilled') {
-            const bd = ageRes.value.data?.breakdowns || [];
-            setAgeGenderData(bd);
-          }
-          if (pixelRes.status === 'fulfilled') {
-            setPixelData(pixelRes.value.data?.data || null);
-          }
+        }
+        if (allRecommendations.length > 0) {
+          setOptimization({ recommendations: allRecommendations, summary: mergedSummary });
+        }
+
+        if (notifRes.status === 'fulfilled') {
+          const notifs = notifRes.value.data;
+          setNotifications(Array.isArray(notifs) ? notifs : []);
+        }
+        if (dailyRes.status === 'fulfilled') {
+          const dd = dailyRes.value.data?.daily_data || [];
+          setDailyData(dd);
+        }
+        if (ageRes.status === 'fulfilled') {
+          const bd = ageRes.value.data?.breakdowns || [];
+          setAgeGenderData(bd);
+        }
+        if (pixelRes.status === 'fulfilled') {
+          setPixelData(pixelRes.value.data?.data || null);
         }
       } catch { setError('Failed to fetch data'); }
       finally { setLoading(false); }

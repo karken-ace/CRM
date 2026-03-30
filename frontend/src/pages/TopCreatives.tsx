@@ -359,6 +359,13 @@ const TopCreatives: React.FC = () => {
         creative={selectedCreative}
         isOpen={panelOpen}
         onClose={() => setPanelOpen(false)}
+        agentId={selectedAgent?.id}
+        campaignContext={selectedCreative ? {
+          objective: selectedCreative.campaignName,
+          totalSpend: allCreatives.reduce((s, c) => s + c.spend, 0),
+          roas: (() => { const s = allCreatives.reduce((a, c) => a + c.spend, 0); const r = allCreatives.reduce((a, c) => a + c.roas * c.spend, 0); return s > 0 ? r / s : 0; })(),
+          adCount: allCreatives.length,
+        } : undefined}
       />
     </div>
   );

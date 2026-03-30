@@ -1,11 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { CreativeData } from './CreativeCard';
+import { apiService } from '../services/api';
 import { showToast } from './Toast';
 
 interface CreativeAnalysisPanelProps {
   creative: CreativeData | null;
   isOpen: boolean;
   onClose: () => void;
+  agentId?: string;
+  campaignContext?: { objective?: string; totalSpend?: number; roas?: number; adCount?: number };
 }
 
 /* ─── Generate analysis from metrics ─────────────────────────────────────── */
@@ -94,7 +97,7 @@ function generateHooks(c: CreativeData): string[] {
 
 /* ─── Component ──────────────────────────────────────────────────────────── */
 
-const CreativeAnalysisPanel: React.FC<CreativeAnalysisPanelProps> = ({ creative, isOpen, onClose }) => {
+const CreativeAnalysisPanel: React.FC<CreativeAnalysisPanelProps> = ({ creative, isOpen, onClose, agentId, campaignContext }) => {
   const [activeTab, setActiveTab] = useState<'analysis' | 'brief' | 'hooks'>('analysis');
   const [loading, setLoading] = useState(true);
   const [analysis, setAnalysis] = useState<any>(null);
@@ -102,18 +105,62 @@ const CreativeAnalysisPanel: React.FC<CreativeAnalysisPanelProps> = ({ creative,
   const [hooks, setHooks] = useState<string[]>([]);
 
   useEffect(() => {
-    if (isOpen && creative) {
-      setLoading(true);
-      setActiveTab('analysis');
-      // Simulate AI analysis time
-      const timer = setTimeout(() => {
-        setAnalysis(generateAnalysis(creative));
-        setBrief(generateBrief(creative));
-        setHooks(generateHooks(creative));
-        setLoading(false);
-      }, 2200);
-      return () => clearTimeout(timer);
-    }
+    if (!isOpen || !creative) return;
+
+    let cancelled = false;
+    setLoading(true);
+    setActiveTab('analysis');
+    setAnalysis(null);
+    setBrief(null);
+    setHooks([]);
+
+    const fetchAnalysis = async () => {
+      try {
+        if (agentId) {
+          // Call real AI analysis endpoint
+          const res = await apiService.analyzeCreative(agentId, {
+            name: creative.name,
+            format: creative.format,
+            status: creative.status,
+            roas: creative.roas,
+            hookRate: creative.hookRate,
+            ctr: creative.ctr,
+            spend: creative.spend,
+            purchases: creative.purchases,
+            frequency: creative.frequency,
+            impressions: creative.impressions,
+            createdTime: creative.createdTime,
+            campaignName: creative.campaignName,
+            adSetName: creative.adSetName,
+          }, campaignContext);
+
+          if (!cancelled) {
+            const data = res.data?.data || res.data;
+            setAnalysis(data.analysis || generateAnalysis(creative));
+            setBrief(data.brief || generateBrief(creative));
+            setHooks(data.hooks || generateHooks(creative));
+          }
+        } else {
+          // Fallback to client-side generation when no agent
+          setAnalysis(generateAnalysis(creative));
+          setBrief(generateBrief(creative));
+          setHooks(generateHooks(creative));
+        }
+      } catch (err) {
+        console.error('Creative analysis failed:', err);
+        // Fallback to client-side generation on error
+        if (!cancelled) {
+          setAnalysis(generateAnalysis(creative));
+          setBrief(generateBrief(creative));
+          setHooks(generateHooks(creative));
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+
+    fetchAnalysis();
+    return () => { cancelled = true; };
   }, [isOpen, creative?.id]);
 
   const copyHook = (hook: string) => {
