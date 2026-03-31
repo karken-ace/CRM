@@ -136,10 +136,20 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
         );
         if (withData.length === 0) return;
 
-        // Run optimization on first campaign with data to get count
-        const optRes = await apiService.runOptimizationAnalysis(selectedAgent.id, withData[0].id, ['all'], false);
-        const recs = optRes.data?.recommendations || optRes.data?.results?.recommendations || [];
-        setActionCount(recs.length);
+        // Run optimization on ALL campaigns with data and merge counts (matches ActionCenter logic)
+        const allRecs: any[] = [];
+        const results = await Promise.allSettled(
+          withData.map((c: any) =>
+            apiService.runOptimizationAnalysis(selectedAgent.id, c.id, ['all'], false)
+          )
+        );
+        for (const r of results) {
+          if (r.status === 'fulfilled') {
+            const recs = r.value.data?.recommendations || r.value.data?.results?.recommendations || [];
+            allRecs.push(...recs);
+          }
+        }
+        setActionCount(allRecs.length);
       } catch {
         // silently fail — badge just won't show
       }
