@@ -474,32 +474,23 @@ const ActionCenter: React.FC = () => {
 
   return (
     <div>
-      {/* Campaign selector */}
-      {campaigns.length > 1 && (
-        <div className="flex items-center gap-2 mb-5">
-          <button
-            onClick={() => setSelectedCampaignId('all')}
-            className={`py-[7px] px-[14px] rounded-[9px] text-[13px] font-medium cursor-pointer border transition-all ${
-              selectedCampaignId === 'all'
-                ? 'bg-[#111110] text-white border-[#111110]'
-                : 'bg-white text-[#6B6A66] border-[#E8E7E3] hover:border-[#D4D3CE]'
-            }`}
+      {/* Campaign selector dropdown */}
+      {campaigns.length > 0 && (
+        <div className="flex items-center gap-3 mb-5">
+          <select
+            value={selectedCampaignId}
+            onChange={e => setSelectedCampaignId(e.target.value)}
+            className="py-[9px] px-[14px] bg-white border border-[#E8E7E3] rounded-[10px] text-[13.5px] text-[#111110] font-medium cursor-pointer outline-none min-w-[220px] appearance-none"
+            style={{ backgroundImage: 'url("data:image/svg+xml,%3Csvg width=\'10\' height=\'6\' viewBox=\'0 0 10 6\' fill=\'none\' xmlns=\'http://www.w3.org/2000/svg\'%3E%3Cpath d=\'M1 1l4 4 4-4\' stroke=\'%23AEADA8\' stroke-width=\'1.5\' stroke-linecap=\'round\' stroke-linejoin=\'round\'/%3E%3C/svg%3E")', backgroundRepeat: 'no-repeat', backgroundPosition: 'right 14px center', paddingRight: '36px' }}
           >
-            All Campaigns
-          </button>
-          {campaigns.map(c => (
-            <button
-              key={c.id}
-              onClick={() => setSelectedCampaignId(c.id)}
-              className={`py-[7px] px-[14px] rounded-[9px] text-[13px] font-medium cursor-pointer border transition-all truncate max-w-[180px] ${
-                selectedCampaignId === c.id
-                  ? 'bg-[#111110] text-white border-[#111110]'
-                  : 'bg-white text-[#6B6A66] border-[#E8E7E3] hover:border-[#D4D3CE]'
-              }`}
-            >
-              {c.name}
-            </button>
-          ))}
+            <option value="all">All Campaigns</option>
+            {campaigns.map(c => (
+              <option key={c.id} value={c.id}>{c.name}</option>
+            ))}
+          </select>
+          <div className="text-[12px] text-[#AEADA8]">
+            {activeCampaigns.length} campaign{activeCampaigns.length !== 1 ? 's' : ''} · {allAdSets.length} ad set{allAdSets.length !== 1 ? 's' : ''}
+          </div>
         </div>
       )}
 
@@ -745,45 +736,57 @@ const ActionCenter: React.FC = () => {
                         <>
                           <div className="text-[11px] font-semibold uppercase tracking-[0.09em] text-[#AEADA8] mb-[10px]">What would you like to do?</div>
                           <div className="flex gap-2 flex-wrap">
-                            {sev === 'critical' && (
-                              <>
-                                <button onClick={() => handleExecuteAction('pause', entityId, entityName, item.id, `Paused ${entityName}`)} className="flex flex-col p-[14px] bg-[#111110] text-white border-[1.5px] border-[#111110] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:opacity-[0.85] transition-opacity">
-                                  <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-white/60 mb-[5px]">Recommended</div>
-                                  <div className="text-[13.5px] font-bold mb-1">Pause this ad set</div>
-                                  <div className="text-[11.5px] leading-[1.4] text-white/[0.55]">Stop all spending immediately.</div>
-                                </button>
-                                <button onClick={() => handleExecuteAction('budget', entityId, entityName, item.id, 'Budget reduced 50%')} className="flex flex-col p-[14px] bg-[#FFFBEB] border-[1.5px] border-[#FDE68A] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:shadow-md transition-all">
-                                  <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#AEADA8] mb-[5px]">Conservative</div>
-                                  <div className="text-[13.5px] font-bold text-[#D97706] mb-1">Cut budget in half</div>
-                                  <div className="text-[11.5px] leading-[1.4] text-[#AEADA8]">Reduce daily spend while you investigate.</div>
-                                </button>
-                              </>
-                            )}
-                            {sev === 'opportunity' && (
-                              <>
-                                <button onClick={() => handleExecuteAction('budget', entityId, entityName, item.id, 'Budget increased 40%')} className="flex flex-col p-[14px] bg-[#F0FDF4] border-[1.5px] border-[#BBF7D0] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:shadow-md transition-all">
-                                  <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#AEADA8] mb-[5px]">Recommended</div>
-                                  <div className="text-[13.5px] font-bold text-[#16A34A] mb-1">Increase 40%</div>
-                                  <div className="text-[11.5px] leading-[1.4] text-[#AEADA8]">Safe increase that avoids disrupting learning.</div>
-                                </button>
-                                <button onClick={() => handleExecuteAction('budget', entityId, entityName, item.id, 'Budget doubled')} className="flex flex-col p-[14px] bg-[#FFFBEB] border-[1.5px] border-[#FDE68A] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:shadow-md transition-all">
-                                  <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#AEADA8] mb-[5px]">Aggressive</div>
-                                  <div className="text-[13.5px] font-bold text-[#D97706] mb-1">Double the budget</div>
-                                  <div className="text-[11.5px] leading-[1.4] text-[#AEADA8]">Higher upside but may affect delivery.</div>
-                                </button>
-                              </>
-                            )}
-                            {sev === 'warning' && (
+                            {/* Recommended action — always present, varies by severity */}
+                            {(sev === 'critical' || sev === 'warning') && (
                               <button onClick={() => handleExecuteAction('pause', entityId, entityName, item.id, `Paused ${entityName}`)} className="flex flex-col p-[14px] bg-[#111110] text-white border-[1.5px] border-[#111110] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:opacity-[0.85] transition-opacity">
-                                <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-white/60 mb-[5px]">Quick fix</div>
-                                <div className="text-[13.5px] font-bold mb-1">Pause this ad</div>
-                                <div className="text-[11.5px] leading-[1.4] text-white/[0.55]">Let other creatives pick up budget.</div>
+                                <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-white/60 mb-[5px]">Recommended</div>
+                                <div className="text-[13.5px] font-bold mb-1">Pause this ad set</div>
+                                <div className="text-[11.5px] leading-[1.4] text-white/[0.55]">Stop all spending immediately. You can restart later.</div>
                               </button>
                             )}
-                            <button className="flex flex-col p-[14px] bg-white border-[1.5px] border-[#E8E7E3] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:shadow-md transition-all">
+                            {sev === 'opportunity' && (
+                              <button onClick={() => handleExecuteAction('budget', entityId, entityName, item.id, 'Budget increased 40%')} className="flex flex-col p-[14px] bg-[#F0FDF4] border-[1.5px] border-[#BBF7D0] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:shadow-md hover:-translate-y-[1px] transition-all">
+                                <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#AEADA8] mb-[5px]">Recommended</div>
+                                <div className="text-[13.5px] font-bold text-[#16A34A] mb-1">Increase 40%</div>
+                                <div className="text-[11.5px] leading-[1.4] text-[#AEADA8]">Safe increase that avoids disrupting the algorithm's learning.</div>
+                              </button>
+                            )}
+                            {sev === 'info' && (
+                              <button onClick={() => handleExecuteAction('pause', entityId, entityName, item.id, `Excluded overlapping audience`)} className="flex flex-col p-[14px] bg-[#111110] text-white border-[1.5px] border-[#111110] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:opacity-[0.85] transition-opacity">
+                                <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-white/60 mb-[5px]">Recommended</div>
+                                <div className="text-[13.5px] font-bold mb-1">Apply suggestion</div>
+                                <div className="text-[11.5px] leading-[1.4] text-white/[0.55]">Let us handle this optimization for you.</div>
+                              </button>
+                            )}
+
+                            {/* Conservative / alternative action */}
+                            {(sev === 'critical' || sev === 'warning') && (
+                              <button onClick={() => handleExecuteAction('budget', entityId, entityName, item.id, 'Budget reduced 50%')} className="flex flex-col p-[14px] bg-[#FFFBEB] border-[1.5px] border-[#FDE68A] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:shadow-md hover:-translate-y-[1px] transition-all">
+                                <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#AEADA8] mb-[5px]">Conservative</div>
+                                <div className="text-[13.5px] font-bold text-[#D97706] mb-1">Cut budget in half</div>
+                                <div className="text-[11.5px] leading-[1.4] text-[#AEADA8]">Reduce daily spend while you investigate.</div>
+                              </button>
+                            )}
+                            {sev === 'opportunity' && (
+                              <button onClick={() => handleExecuteAction('budget', entityId, entityName, item.id, 'Budget doubled')} className="flex flex-col p-[14px] bg-[#FFFBEB] border-[1.5px] border-[#FDE68A] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:shadow-md hover:-translate-y-[1px] transition-all">
+                                <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#AEADA8] mb-[5px]">Aggressive</div>
+                                <div className="text-[13.5px] font-bold text-[#D97706] mb-1">Double the budget</div>
+                                <div className="text-[11.5px] leading-[1.4] text-[#AEADA8]">Higher upside but may affect delivery efficiency.</div>
+                              </button>
+                            )}
+                            {sev === 'info' && (
+                              <button onClick={() => handleExecuteAction('pause', entityId, entityName, item.id, `Paused weaker ad set`)} className="flex flex-col p-[14px] bg-[#FEF2F2] border-[1.5px] border-[#FECACA] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:shadow-md hover:-translate-y-[1px] transition-all">
+                                <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#AEADA8] mb-[5px]">Simplify</div>
+                                <div className="text-[13.5px] font-bold text-[#DC2626] mb-1">Pause the weaker one</div>
+                                <div className="text-[11.5px] leading-[1.4] text-[#AEADA8]">Consolidate budget into the winner.</div>
+                              </button>
+                            )}
+
+                            {/* Manual option — always present */}
+                            <button onClick={() => setConfirmedActions(prev => ({ ...prev, [item.id]: 'Marked for manual review' }))} className="flex flex-col p-[14px] bg-white border-[1.5px] border-[#E8E7E3] rounded-[11px] cursor-pointer min-w-[160px] max-w-[220px] text-left hover:shadow-md hover:-translate-y-[1px] transition-all">
                               <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#AEADA8] mb-[5px]">Manual</div>
-                              <div className="text-[13.5px] font-bold text-[#111110] mb-1">I'll handle it myself</div>
-                              <div className="text-[11.5px] leading-[1.4] text-[#AEADA8]">Handle it in Meta Ads Manager.</div>
+                              <div className="text-[13.5px] font-bold text-[#111110] mb-1">Review before deciding</div>
+                              <div className="text-[11.5px] leading-[1.4] text-[#AEADA8]">Open the ad set so you can dig into the details yourself.</div>
                             </button>
                           </div>
                         </>
