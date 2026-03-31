@@ -633,8 +633,14 @@ const ActionCenter: React.FC = () => {
             <div className="flex flex-col">
               {topAds.map((ad, i) => (
                 <div key={ad.id} className={`flex items-center gap-3 py-[13px] ${i < topAds.length - 1 ? 'border-b border-[#E8E7E3]' : ''}`}>
-                  <div className="w-9 h-9 rounded-lg bg-[#F7F7F5] border border-[#E8E7E3] flex items-center justify-center text-[16px] shrink-0">
-                    {ad.hookRate !== null ? '🎥' : '🖼'}
+                  <div className="w-9 h-9 rounded-lg bg-[#F7F7F5] border border-[#E8E7E3] overflow-hidden shrink-0">
+                    {ad.creative?.thumbnail_url || ad.creative?.image_url ? (
+                      <img src={ad.creative.thumbnail_url || ad.creative.image_url} alt="" className="w-full h-full object-cover" />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-[16px]">
+                        {ad.hookRate !== null ? '🎥' : '🖼'}
+                      </div>
+                    )}
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="text-[13.5px] font-semibold truncate">{ad.name}</div>

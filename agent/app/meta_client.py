@@ -328,48 +328,117 @@ class MetaAPIClient:
         }
         return self._make_request(endpoint, method="POST", data=data)
     
+    def _batch_fetch_by_ids(self, ids: List[str], fields: str, batch_size: int = 50) -> Dict[str, Dict[str, Any]]:
+        """Batch-fetch multiple objects by IDs using ?ids= parameter.
+
+        Ref: https://developers.facebook.com/docs/graph-api/using-graph-api/#multiid
+
+        Args:
+            ids: List of object IDs to fetch
+            fields: Comma-separated field names
+            batch_size: Max IDs per request (Meta limit is 50)
+
+        Returns:
+            Dict mapping object_id -> field data
+        """
+        result: Dict[str, Dict[str, Any]] = {}
+
+        for i in range(0, len(ids), batch_size):
+            batch = ids[i:i + batch_size]
+            ids_param = ",".join(batch)
+            try:
+                # Build URL manually to avoid double-slash issue with _make_request
+                url = f"{self.base_url}/?ids={ids_param}&fields={fields}"
+                separator = "&"
+                url = f"{url}{separator}access_token={self.access_token}"
+                if self.appsecret_proof:
+                    url = f"{url}&appsecret_proof={self.appsecret_proof}"
+
+                response = requests.get(url, headers={"Content-Type": "application/json"}, timeout=self.timeout)
+                response.raise_for_status()
+                data = response.json()
+
+                if isinstance(data, dict):
+                    for oid, obj in data.items():
+                        if isinstance(obj, dict) and not obj.get("error"):
+                            result[oid] = obj
+            except Exception as e:
+                logger.warning(f"Batch fetch failed (batch {i // batch_size + 1}): {e}")
+                # Fallback: fetch individually
+                for oid in batch:
+                    try:
+                        obj = self._make_request(f"{oid}?fields={fields}")
+                        if isinstance(obj, dict) and obj.get("id"):
+                            result[oid] = obj
+                    except Exception:
+                        pass
+
+        return result
+
     def get_creative_thumbnails(self, creative_ids: List[str]) -> Dict[str, Dict[str, Any]]:
         """Batch-fetch creative thumbnail URLs for a list of creative IDs.
 
-        Meta doesn't return thumbnail_url in nested field requests, so we fetch
-        creatives separately. Uses ?ids= parameter for efficient batching.
+        Uses a 3-step approach:
+        1. Fetch creative objects with thumbnail_url, image_url, video_id
+        2. For video creatives missing thumbnails, fetch video picture field
+        3. Build final result with best available thumbnail for each creative
 
-        Reference: https://developers.facebook.com/docs/marketing-api/reference/ad-creative/
+        Reference:
+        - https://developers.facebook.com/docs/marketing-api/reference/ad-creative/
+        - https://developers.facebook.com/docs/graph-api/reference/video/thumbnails/
+        - https://stackoverflow.com/questions/27801279/how-do-i-retrieve-thumbnail-from-facebook-ad-api
 
         Args:
             creative_ids: List of creative IDs to fetch thumbnails for
 
         Returns:
-            Dict mapping creative_id -> {id, name, thumbnail_url, image_url, ...}
+            Dict mapping creative_id -> {id, name, thumbnail_url, image_url, video_id, ...}
         """
-        result: Dict[str, Dict[str, Any]] = {}
-        fields = "id,name,thumbnail_url,image_url,image_hash"
-        batch_size = 50
+        # Step 1: Batch-fetch creative details
+        creative_fields = "id,name,thumbnail_url,image_url,image_hash,video_id,object_type,object_story_spec"
+        result = self._batch_fetch_by_ids(creative_ids, creative_fields)
 
-        for i in range(0, len(creative_ids), batch_size):
-            batch = creative_ids[i:i + batch_size]
-            ids_param = ",".join(batch)
-            try:
-                # Use ?ids= to fetch multiple objects in one call
-                # Ref: https://developers.facebook.com/docs/graph-api/using-graph-api/#multiid
-                endpoint = f"?ids={ids_param}&fields={fields}"
-                response = self._make_request(endpoint)
+        # Step 2: For creatives still missing thumbnail, try to extract from object_story_spec
+        for cid, data in result.items():
+            if not data.get("thumbnail_url") and not data.get("image_url"):
+                spec = data.get("object_story_spec", {})
+                # Video ads: object_story_spec.video_data.image_url
+                video_data = spec.get("video_data", {})
+                if video_data.get("image_url"):
+                    data["thumbnail_url"] = video_data["image_url"]
+                # Link ads: object_story_spec.link_data.image_hash or picture
+                link_data = spec.get("link_data", {})
+                if not data.get("thumbnail_url") and link_data.get("picture"):
+                    data["thumbnail_url"] = link_data["picture"]
+                if not data.get("thumbnail_url") and link_data.get("image_url"):
+                    data["thumbnail_url"] = link_data["image_url"]
+                # Photo ads: object_story_spec.photo_data.url
+                photo_data = spec.get("photo_data", {})
+                if not data.get("thumbnail_url") and photo_data.get("url"):
+                    data["thumbnail_url"] = photo_data["url"]
 
-                # Response is {creative_id: {fields...}, ...}
-                if isinstance(response, dict):
-                    for cid, data in response.items():
-                        if isinstance(data, dict) and not data.get("error"):
-                            result[cid] = data
-            except Exception as e:
-                logger.warning(f"Failed to batch-fetch creative thumbnails (batch {i // batch_size + 1}): {e}")
-                # Try individual fetches as fallback
-                for cid in batch:
-                    try:
-                        data = self._make_request(f"{cid}?fields={fields}")
-                        if isinstance(data, dict) and data.get("id"):
-                            result[cid] = data
-                    except Exception:
-                        pass
+        # Step 3: For video creatives STILL missing thumbnail, fetch video's picture field
+        video_ids_map: Dict[str, str] = {}  # video_id -> creative_id
+        for cid, data in result.items():
+            if not data.get("thumbnail_url") and not data.get("image_url"):
+                vid = data.get("video_id")
+                if not vid:
+                    # Also check object_story_spec for video_id
+                    vid = data.get("object_story_spec", {}).get("video_data", {}).get("video_id")
+                if vid:
+                    video_ids_map[vid] = cid
+
+        if video_ids_map:
+            video_data = self._batch_fetch_by_ids(list(video_ids_map.keys()), "id,picture")
+            for vid, vdata in video_data.items():
+                if vdata.get("picture"):
+                    cid = video_ids_map.get(vid)
+                    if cid and cid in result:
+                        result[cid]["thumbnail_url"] = vdata["picture"]
+
+        # Clean up: remove object_story_spec from result (it's large and not needed by frontend)
+        for cid in result:
+            result[cid].pop("object_story_spec", None)
 
         return result
 

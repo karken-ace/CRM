@@ -133,7 +133,13 @@ const Ads: React.FC = () => {
                   <tr key={ad.id} className="border-b border-[#E8E7E3] hover:bg-[#FAFAF9] transition-colors">
                     <td className="px-5 py-[14px]">
                       <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-lg bg-[#F7F7F5] border border-[#E8E7E3] flex items-center justify-center text-[10px] font-bold text-[#AEADA8] shrink-0">AD</div>
+                        <div className="w-9 h-9 rounded-lg bg-[#F7F7F5] border border-[#E8E7E3] overflow-hidden shrink-0">
+                          {ad.creative?.thumbnail_url || ad.creative?.image_url ? (
+                            <img src={ad.creative.thumbnail_url || ad.creative.image_url} alt="" className="w-full h-full object-cover" />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-[10px] font-bold text-[#AEADA8]">AD</div>
+                          )}
+                        </div>
                         <div className="text-[13.5px] font-semibold text-[#111110] truncate max-w-[200px]">{ad.name}</div>
                       </div>
                     </td>
