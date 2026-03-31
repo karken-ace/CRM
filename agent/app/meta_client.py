@@ -328,6 +328,51 @@ class MetaAPIClient:
         }
         return self._make_request(endpoint, method="POST", data=data)
     
+    def get_creative_thumbnails(self, creative_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+        """Batch-fetch creative thumbnail URLs for a list of creative IDs.
+
+        Meta doesn't return thumbnail_url in nested field requests, so we fetch
+        creatives separately. Uses ?ids= parameter for efficient batching.
+
+        Reference: https://developers.facebook.com/docs/marketing-api/reference/ad-creative/
+
+        Args:
+            creative_ids: List of creative IDs to fetch thumbnails for
+
+        Returns:
+            Dict mapping creative_id -> {id, name, thumbnail_url, image_url, ...}
+        """
+        result: Dict[str, Dict[str, Any]] = {}
+        fields = "id,name,thumbnail_url,image_url,image_hash"
+        batch_size = 50
+
+        for i in range(0, len(creative_ids), batch_size):
+            batch = creative_ids[i:i + batch_size]
+            ids_param = ",".join(batch)
+            try:
+                # Use ?ids= to fetch multiple objects in one call
+                # Ref: https://developers.facebook.com/docs/graph-api/using-graph-api/#multiid
+                endpoint = f"?ids={ids_param}&fields={fields}"
+                response = self._make_request(endpoint)
+
+                # Response is {creative_id: {fields...}, ...}
+                if isinstance(response, dict):
+                    for cid, data in response.items():
+                        if isinstance(data, dict) and not data.get("error"):
+                            result[cid] = data
+            except Exception as e:
+                logger.warning(f"Failed to batch-fetch creative thumbnails (batch {i // batch_size + 1}): {e}")
+                # Try individual fetches as fallback
+                for cid in batch:
+                    try:
+                        data = self._make_request(f"{cid}?fields={fields}")
+                        if isinstance(data, dict) and data.get("id"):
+                            result[cid] = data
+                    except Exception:
+                        pass
+
+        return result
+
     def get_campaigns_detailed(self, limit: int = 25, date_preset: str = "last_30d") -> List[Dict[str, Any]]:
         """Get campaigns with detailed ad sets and ads using nested field requests
         
@@ -370,7 +415,7 @@ class MetaAPIClient:
             f"adsets{{id,name,status,effective_status,daily_budget,lifetime_budget,optimization_goal,created_time,updated_time,"
             f"targeting,bid_strategy,pacing_type,"
             f"insights.date_preset({date_preset}){{{insight_fields}}},"
-            f"ads{{id,name,status,effective_status,creative{{id,name,thumbnail_url,image_url,image_hash,object_story_spec,asset_feed_spec}},created_time,updated_time,"
+            f"ads{{id,name,status,effective_status,creative{{id}},created_time,updated_time,"
             f"insights.date_preset({date_preset}){{{insight_fields}}}}}}}"
         )
 
@@ -476,7 +521,29 @@ class MetaAPIClient:
                             del ad["insights"]
                         else:
                             ad["performance_metrics"] = {}
-            
+
+            # Batch-fetch creative thumbnails and merge back into ads
+            try:
+                creative_ids = set()
+                for campaign in campaigns:
+                    for ad_set in campaign.get("ad_sets", []):
+                        for ad in ad_set.get("ads", []):
+                            cid = ad.get("creative", {}).get("id")
+                            if cid:
+                                creative_ids.add(cid)
+
+                if creative_ids:
+                    thumbnails = self.get_creative_thumbnails(list(creative_ids))
+                    # Merge thumbnails back into ad creative objects
+                    for campaign in campaigns:
+                        for ad_set in campaign.get("ad_sets", []):
+                            for ad in ad_set.get("ads", []):
+                                cid = ad.get("creative", {}).get("id")
+                                if cid and cid in thumbnails:
+                                    ad["creative"] = {**ad.get("creative", {}), **thumbnails[cid]}
+            except Exception as e:
+                logger.warning(f"Failed to fetch creative thumbnails: {e}")
+
             return campaigns
             
         except Exception as e:
