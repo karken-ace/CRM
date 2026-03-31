@@ -128,6 +128,7 @@ const ActionCenter: React.FC = () => {
   const [dailyData, setDailyData] = useState<any[]>([]);
   const [ageGenderData, setAgeGenderData] = useState<any[]>([]);
   const [pixelData, setPixelData] = useState<any>(null);
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [expandedAction, setExpandedAction] = useState<string | null>(null);
@@ -219,29 +220,26 @@ const ActionCenter: React.FC = () => {
   }, [selectedAgent, datePreset]);
 
   // ── Derived stats ──────────────────────────────────────────────
-  // Meta's nested field syntax returns performance_metrics at the ad_set level,
-  // not always at the campaign level. Aggregate from ad sets to be safe.
+  // Filter campaigns by dropdown selection
+  const activeCampaigns = selectedCampaignId === 'all'
+    ? campaigns
+    : campaigns.filter(c => c.id === selectedCampaignId);
 
-  const allAdSetsMetrics = campaigns.flatMap(c =>
-    (c.ad_sets || []).map((as: any) => as.performance_metrics).filter((m: any) => m && Object.keys(m).length > 0)
-  );
-
-  // Also check campaign-level metrics as a fallback
+  // Meta returns performance_metrics at the ad_set level — aggregate from ad sets
   const getCampaignOrAdSetMetrics = (c: any): any[] => {
     const campaignM = c.performance_metrics;
     if (campaignM && campaignM.spend) return [campaignM];
     return (c.ad_sets || []).map((as: any) => as.performance_metrics).filter((m: any) => m && m.spend);
   };
 
-  const allMetrics = campaigns.flatMap(getCampaignOrAdSetMetrics);
+  const allMetrics = activeCampaigns.flatMap(getCampaignOrAdSetMetrics);
 
   const totalSpend = allMetrics.reduce((sum, m) => sum + parseFloat(m.spend || '0'), 0);
   const totalRevenue = allMetrics.reduce((sum, m) => sum + getActionValue(m.action_values, ['purchase', 'omni_purchase']), 0);
   const totalImpressions = allMetrics.reduce((sum, m) => sum + parseInt(m.impressions || '0'), 0);
   const totalClicks = allMetrics.reduce((sum, m) => sum + parseInt(m.clicks || '0'), 0);
   // Meta returns daily_budget in cents — convert to dollars
-  const totalDailyBudget = campaigns.reduce((sum, c) => {
-    // Check campaign-level budget first, then sum ad set budgets
+  const totalDailyBudget = activeCampaigns.reduce((sum, c) => {
     if (c.daily_budget) {
       const budget = parseFloat(String(c.daily_budget));
       return sum + (budget > 1000 ? budget / 100 : budget);
@@ -311,7 +309,7 @@ const ActionCenter: React.FC = () => {
   // ── Creative performance from ads ──────────────────────────────
   // Meta returns metrics at ad_set level — use ad set metrics when ad has none
   const allAds: any[] = [];
-  for (const c of campaigns) {
+  for (const c of activeCampaigns) {
     for (const adSet of (c.ad_sets || [])) {
       const adSetM = adSet.performance_metrics || {};
       const adSetHasMetrics = !!adSetM.spend;
@@ -351,7 +349,7 @@ const ActionCenter: React.FC = () => {
   const topAds = allAds.sort((a, b) => b.spend - a.spend || b.impressions - a.impressions).slice(0, 4);
 
   // ── Health cards (dynamic where possible) ──────────────────────
-  const allAdSets = campaigns.flatMap(c => c.ad_sets || []);
+  const allAdSets = activeCampaigns.flatMap(c => c.ad_sets || []);
   const learningCount = allAdSets.filter((as: any) => (as.effective_status || '').includes('LEARNING')).length;
   const anyDisapproved = campaigns.some(c => (c.effective_status || '').includes('DISAPPROVED'));
   const allDelivering = campaigns.every(c => c.effective_status === 'ACTIVE' || c.status === 'ACTIVE' || c.effective_status === 'PAUSED');
@@ -418,14 +416,23 @@ const ActionCenter: React.FC = () => {
       }).sort((a: any, b: any) => b.count - a.count).slice(0, 5)
     : null;
 
-  // ── Action items ───────────────────────────────────────────────
+  // ── Action items (filtered by selected campaign) ────────────────
+  const activeAdSetIds = selectedCampaignId === 'all'
+    ? null // show all
+    : new Set(activeCampaigns.flatMap(c => (c.ad_sets || []).map((as: any) => as.id)));
+
   const actionItems = (() => {
     const items: any[] = [];
     for (const n of notifications) items.push({ id: n.id, source: 'notification', ...n });
     if (items.length === 0) {
       for (const rec of recommendations.slice(0, 8)) items.push({ id: rec.id, source: 'recommendation', ...rec });
     }
-    return items.filter(item => !dismissedActions.has(item.id));
+    return items
+      .filter(item => !dismissedActions.has(item.id))
+      .filter(item => {
+        if (!activeAdSetIds) return true; // "all" selected
+        return !item.related_entity_id || activeAdSetIds.has(item.related_entity_id);
+      });
   })();
 
   // ── Action handlers ────────────────────────────────────────────
@@ -467,6 +474,35 @@ const ActionCenter: React.FC = () => {
 
   return (
     <div>
+      {/* Campaign selector */}
+      {campaigns.length > 1 && (
+        <div className="flex items-center gap-2 mb-5">
+          <button
+            onClick={() => setSelectedCampaignId('all')}
+            className={`py-[7px] px-[14px] rounded-[9px] text-[13px] font-medium cursor-pointer border transition-all ${
+              selectedCampaignId === 'all'
+                ? 'bg-[#111110] text-white border-[#111110]'
+                : 'bg-white text-[#6B6A66] border-[#E8E7E3] hover:border-[#D4D3CE]'
+            }`}
+          >
+            All Campaigns
+          </button>
+          {campaigns.map(c => (
+            <button
+              key={c.id}
+              onClick={() => setSelectedCampaignId(c.id)}
+              className={`py-[7px] px-[14px] rounded-[9px] text-[13px] font-medium cursor-pointer border transition-all truncate max-w-[180px] ${
+                selectedCampaignId === c.id
+                  ? 'bg-[#111110] text-white border-[#111110]'
+                  : 'bg-white text-[#6B6A66] border-[#E8E7E3] hover:border-[#D4D3CE]'
+              }`}
+            >
+              {c.name}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* ── Section 1: Your Numbers ───────────────────────────── */}
       <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-3">Your Numbers</div>
       <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-[2fr_1fr_1fr_1fr_1fr] gap-[10px] mb-[10px]">

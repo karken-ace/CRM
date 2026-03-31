@@ -1,7 +1,8 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAgent } from '../contexts/AgentContext';
 import { useDateRange, DatePreset } from '../contexts/DateRangeContext';
+import { apiService } from '../services/api';
 import AIChatPanel from './AIChatPanel';
 
 /* ─── Types ──────────────────────────────────────────────────────────────── */
@@ -116,10 +117,35 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [wsDropdownOpen, setWsDropdownOpen] = useState(false);
   const [aiChatOpen, setAiChatOpen] = useState(false);
+  const [actionCount, setActionCount] = useState(0);
   const navigate = useNavigate();
   const location = useLocation();
   const { agents, selectedAgent, setSelectedAgent } = useAgent();
   const { datePreset, setDatePreset } = useDateRange();
+
+  // Fetch action count for badge
+  useEffect(() => {
+    if (!selectedAgent) return;
+    const fetchActionCount = async () => {
+      try {
+        // Get campaigns to find ones with data
+        const res = await apiService.getHierarchicalCampaigns(selectedAgent.id, 'last_7d');
+        const campaigns = res.data?.data?.campaigns || res.data?.campaigns || [];
+        const withData = campaigns.filter((c: any) =>
+          (c.ad_sets || []).some((as: any) => as.performance_metrics?.spend)
+        );
+        if (withData.length === 0) return;
+
+        // Run optimization on first campaign with data to get count
+        const optRes = await apiService.runOptimizationAnalysis(selectedAgent.id, withData[0].id, ['all'], false);
+        const recs = optRes.data?.recommendations || optRes.data?.results?.recommendations || [];
+        setActionCount(recs.length);
+      } catch {
+        // silently fail — badge just won't show
+      }
+    };
+    fetchActionCount();
+  }, [selectedAgent]);
 
   const user = useMemo(
     () => parseToken(localStorage.getItem('access_token')),
@@ -180,9 +206,19 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   );
 
   /* ── Sidebar nav ── */
+  // Inject action count badge into the Action Center nav item
+  const navGroupsWithBadge = navGroups.map(group => ({
+    ...group,
+    items: group.items.map(item =>
+      item.path === '/action-center' && actionCount > 0
+        ? { ...item, badge: actionCount }
+        : item
+    ),
+  }));
+
   const renderNav = (onNavigate?: () => void) => (
     <nav className="flex-1 px-[10px] overflow-y-auto">
-      {navGroups.map((group) => (
+      {navGroupsWithBadge.map((group) => (
         <div key={group.label}>
           <div className="text-[10px] uppercase tracking-[0.09em] text-[#AEADA8] font-semibold px-[10px] pt-3 pb-[5px]">
             {group.label}
