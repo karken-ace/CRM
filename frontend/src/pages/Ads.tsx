@@ -1,0 +1,166 @@
+import React, { useState, useEffect } from 'react';
+import { apiService } from '../services/api';
+import { MetaCampaign } from '../types';
+import { useAgent } from '../contexts/AgentContext';
+import { useDateRange } from '../contexts/DateRangeContext';
+
+/* ─── Helpers ────────────────────────────────────────────────────────────── */
+
+function getActionValue(actions: any[], types: string[]): number {
+  if (!actions || !Array.isArray(actions)) return 0;
+  for (const t of types) {
+    const found = actions.find((a: any) => a.action_type === t);
+    if (found) return parseFloat(found.value) || 0;
+  }
+  return 0;
+}
+
+function getResults(m: any): string {
+  if (!m) return '—';
+  const v = getActionValue(m.actions, ['purchase', 'omni_purchase', 'lead', 'offsite_conversion.fb_pixel_purchase', 'link_click']);
+  return v > 0 ? v.toLocaleString() : '—';
+}
+
+function getCostPerResult(m: any): string {
+  if (!m) return '—';
+  const spend = parseFloat(m.spend || '0');
+  const results = getActionValue(m.actions, ['purchase', 'omni_purchase', 'lead', 'offsite_conversion.fb_pixel_purchase', 'link_click']);
+  if (results === 0 || spend === 0) return '—';
+  return `$${(spend / results).toFixed(2)}`;
+}
+
+const statusColors: Record<string, string> = {
+  ACTIVE: 'bg-[#F0FDF4] text-[#16A34A]',
+  PAUSED: 'bg-[#F7F7F5] text-[#6B6A66]',
+  ARCHIVED: 'bg-[#FEF2F2] text-[#DC2626]',
+};
+
+/* ─── Component ──────────────────────────────────────────────────────────── */
+
+const Ads: React.FC = () => {
+  const { selectedAgent } = useAgent();
+  const { datePreset } = useDateRange();
+  const [campaigns, setCampaigns] = useState<MetaCampaign[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [campaignFilter, setCampaignFilter] = useState<string>('all');
+  const [adSetFilter, setAdSetFilter] = useState<string>('all');
+  const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    if (!selectedAgent) { setLoading(false); return; }
+    setLoading(true);
+    apiService.getHierarchicalCampaigns(selectedAgent.id, datePreset)
+      .then(res => {
+        const list = res.data?.data?.campaigns || res.data?.campaigns || [];
+        setCampaigns(list);
+      })
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, [selectedAgent, datePreset]);
+
+  // Flatten all ads — attach ad set metrics since Meta doesn't return per-ad metrics in nested calls
+  const allAds = campaigns.flatMap(c =>
+    (c.ad_sets || []).flatMap((as: any) =>
+      (as.ads || []).map((ad: any) => ({
+        ...ad,
+        campaignName: c.name,
+        campaignId: c.id,
+        adSetName: as.name,
+        adSetId: as.id,
+        // Use ad's own metrics if available, otherwise inherit ad set metrics
+        performance_metrics: (ad.performance_metrics && ad.performance_metrics.spend) ? ad.performance_metrics : as.performance_metrics,
+        adSetAdCount: (as.ads || []).length,
+      }))
+    )
+  );
+
+  // Get unique ad sets for filter
+  const adSetsForFilter = campaignFilter === 'all'
+    ? campaigns.flatMap(c => (c.ad_sets || []))
+    : campaigns.filter(c => c.id === campaignFilter).flatMap(c => (c.ad_sets || []));
+
+  const filtered = allAds.filter(ad => {
+    if (campaignFilter !== 'all' && ad.campaignId !== campaignFilter) return false;
+    if (adSetFilter !== 'all' && ad.adSetId !== adSetFilter) return false;
+    if (search && !ad.name.toLowerCase().includes(search.toLowerCase()) && !ad.campaignName.toLowerCase().includes(search.toLowerCase())) return false;
+    return true;
+  });
+
+  if (loading) {
+    return <div className="flex justify-center items-center min-h-[300px]"><div className="w-8 h-8 rounded-full border-2 border-[#111110] border-t-transparent animate-spin" /></div>;
+  }
+
+  return (
+    <div>
+      {/* Toolbar */}
+      <div className="flex items-center gap-3 mb-5 flex-wrap">
+        <div className="flex items-center gap-2 py-[9px] px-[14px] bg-white border border-[#E8E7E3] rounded-[10px] flex-1 max-w-[280px]">
+          <span className="text-[#AEADA8]">🔍</span>
+          <input type="text" placeholder="Search ads…" value={search} onChange={e => setSearch(e.target.value)}
+            className="border-none outline-none text-[13.5px] text-[#111110] bg-transparent w-full placeholder:text-[#AEADA8]" />
+        </div>
+        <select value={campaignFilter} onChange={e => { setCampaignFilter(e.target.value); setAdSetFilter('all'); }}
+          className="py-[7px] px-[14px] bg-white border border-[#E8E7E3] rounded-[9px] text-[13px] text-[#6B6A66] cursor-pointer outline-none max-w-[200px]">
+          <option value="all">All Campaigns</option>
+          {campaigns.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+        <select value={adSetFilter} onChange={e => setAdSetFilter(e.target.value)}
+          className="py-[7px] px-[14px] bg-white border border-[#E8E7E3] rounded-[9px] text-[13px] text-[#6B6A66] cursor-pointer outline-none max-w-[200px]">
+          <option value="all">All Ad Sets</option>
+          {adSetsForFilter.map((as: any) => <option key={as.id} value={as.id}>{as.name}</option>)}
+        </select>
+        <div className="ml-auto text-[13px] text-[#AEADA8]">{filtered.length} ad{filtered.length !== 1 ? 's' : ''}</div>
+      </div>
+
+      {/* Table */}
+      <div className="card overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left">
+            <thead>
+              <tr className="border-b border-[#E8E7E3]">
+                {['Ad', 'Campaign', 'Ad Set', 'Status', 'Results', 'Impressions', 'Cost/Result', 'Amount Spent'].map(h => (
+                  <th key={h} className="px-5 py-3 text-[11px] font-semibold uppercase tracking-[0.07em] text-[#AEADA8] whitespace-nowrap">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.length === 0 ? (
+                <tr><td colSpan={8} className="px-5 py-12 text-center text-[#AEADA8] text-[13px]">No ads found</td></tr>
+              ) : filtered.map(ad => {
+                const m = ad.performance_metrics;
+                const status = ad.effective_status || ad.status || 'UNKNOWN';
+                return (
+                  <tr key={ad.id} className="border-b border-[#E8E7E3] hover:bg-[#FAFAF9] transition-colors">
+                    <td className="px-5 py-[14px]">
+                      <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-lg bg-[#F7F7F5] border border-[#E8E7E3] overflow-hidden shrink-0">
+                          {ad.creative?.thumbnail_url || ad.creative?.image_url ? (
+                            <img src={ad.creative.thumbnail_url || ad.creative.image_url} alt="" className="w-full h-full object-cover" />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-[10px] font-bold text-[#AEADA8]">AD</div>
+                          )}
+                        </div>
+                        <div className="text-[13.5px] font-semibold text-[#111110] truncate max-w-[200px]">{ad.name}</div>
+                      </div>
+                    </td>
+                    <td className="px-5 py-[14px] text-[12px] text-[#6B6A66] max-w-[120px] truncate">{ad.campaignName}</td>
+                    <td className="px-5 py-[14px] text-[12px] text-[#6B6A66] max-w-[120px] truncate">{ad.adSetName}</td>
+                    <td className="px-5 py-[14px]">
+                      <span className={`text-[11px] font-bold px-2 py-[3px] rounded-[5px] uppercase ${statusColors[status] || statusColors.PAUSED}`}>{status}</span>
+                    </td>
+                    <td className="px-5 py-[14px] text-[13.5px] font-semibold">{getResults(m)}</td>
+                    <td className="px-5 py-[14px] text-[13px] text-[#6B6A66]">{m?.impressions ? parseInt(m.impressions).toLocaleString() : '—'}</td>
+                    <td className="px-5 py-[14px] text-[13.5px] font-semibold">{getCostPerResult(m)}</td>
+                    <td className="px-5 py-[14px] text-[13.5px] font-semibold">{m?.spend ? `$${parseFloat(m.spend).toFixed(2)}` : '—'}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default Ads;

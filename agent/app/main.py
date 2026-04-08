@@ -537,6 +537,75 @@ def get_adset_ads(adset_id: str):
             "error_details": str(e)
         }
 
+# ── Breakdown & Analytics Endpoints ──
+
+@app.get("/meta/breakdowns/age-gender/{campaign_id}")
+def get_age_gender_breakdown(campaign_id: str, date_preset: str = "last_7d"):
+    """Get performance breakdown by age and gender for a campaign"""
+    try:
+        if not meta_client.test_connection():
+            return {"status": "error", "message": "Meta API connection failed"}
+        data = meta_client.get_age_gender_breakdown(campaign_id, date_preset=date_preset)
+        return {"status": "success", "campaign_id": campaign_id, "breakdowns": data}
+    except Exception as e:
+        return {"status": "error", "message": f"Failed to get age/gender breakdown: {str(e)}"}
+
+@app.get("/meta/breakdowns/platform/{campaign_id}")
+def get_platform_breakdown_endpoint(campaign_id: str, date_preset: str = "last_7d"):
+    """Get performance breakdown by platform for a campaign"""
+    try:
+        if not meta_client.test_connection():
+            return {"status": "error", "message": "Meta API connection failed"}
+        data = meta_client.get_platform_breakdown(campaign_id, date_preset=date_preset)
+        return {"status": "success", "campaign_id": campaign_id, "breakdowns": data}
+    except Exception as e:
+        return {"status": "error", "message": f"Failed to get platform breakdown: {str(e)}"}
+
+@app.get("/meta/breakdowns/daily/{campaign_id}")
+def get_daily_breakdown_endpoint(campaign_id: str, date_preset: str = "last_7d"):
+    """Get daily performance breakdown for sparkline/trend data"""
+    try:
+        if not meta_client.test_connection():
+            return {"status": "error", "message": "Meta API connection failed"}
+        data = meta_client.get_daily_breakdown(campaign_id, date_preset=date_preset)
+        return {"status": "success", "campaign_id": campaign_id, "daily_data": data}
+    except Exception as e:
+        return {"status": "error", "message": f"Failed to get daily breakdown: {str(e)}"}
+
+@app.get("/meta/breakdowns/hourly/{campaign_id}")
+def get_hourly_breakdown_endpoint(campaign_id: str, date_preset: str = "last_7d"):
+    """Get hourly performance breakdown for dayparting analysis"""
+    try:
+        if not meta_client.test_connection():
+            return {"status": "error", "message": "Meta API connection failed"}
+        data = meta_client.get_hourly_breakdown(campaign_id, date_preset=date_preset)
+        return {"status": "success", "campaign_id": campaign_id, "hourly_data": data}
+    except Exception as e:
+        return {"status": "error", "message": f"Failed to get hourly breakdown: {str(e)}"}
+
+@app.get("/meta/time-comparison/{campaign_id}")
+def get_time_comparison_endpoint(campaign_id: str):
+    """Get time comparison insights (last 7d vs last 30d) for trend analysis"""
+    try:
+        if not meta_client.test_connection():
+            return {"status": "error", "message": "Meta API connection failed"}
+        data = meta_client.get_time_comparison_insights(campaign_id)
+        return {"status": "success", "campaign_id": campaign_id, "comparison": data}
+    except Exception as e:
+        return {"status": "error", "message": f"Failed to get time comparison: {str(e)}"}
+
+@app.get("/meta/pixel-quality")
+def get_pixel_quality_endpoint():
+    """Get pixel health and event quality statistics"""
+    try:
+        if not meta_client.test_connection():
+            return {"status": "error", "message": "Meta API connection failed"}
+        data = meta_client.get_pixel_quality()
+        return {"status": "success", "data": data}
+    except Exception as e:
+        return {"status": "error", "message": f"Failed to get pixel quality: {str(e)}"}
+
+
 class AdSetStatusUpdate(BaseModel):
     status: str
 

@@ -1,12 +1,20 @@
 import json
 import hmac
 import hashlib
+import time
 import requests
 import logging
 from typing import Dict, List, Optional, Any
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+# Rate limit constants
+MAX_RETRIES = 3
+INITIAL_BACKOFF = 60        # seconds — Meta recommends waiting at least 1 minute
+BACKOFF_MULTIPLIER = 2      # exponential: 60s, 120s, 240s
+CACHE_TTL = 60              # seconds — cache API responses to reduce duplicate calls
+THROTTLE_THRESHOLD = 75     # start throttling at 75% usage
 
 class MetaAPIClient:
     """Client for interacting with Meta's Marketing API"""
@@ -20,6 +28,8 @@ class MetaAPIClient:
         self.app_secret = self.config["meta_api"].get("app_secret", "")
         self.timeout = self.config["meta_api"]["timeout"]
         self.appsecret_proof = self._generate_appsecret_proof()
+        self._cache: Dict[str, Any] = {}           # {url: {"data": ..., "ts": time.time()}}
+        self._usage_pct: float = 0.0                # current API usage percentage from Meta headers
 
     def _generate_appsecret_proof(self) -> str:
         """Generate appsecret_proof for Meta API requests.
@@ -49,37 +59,126 @@ class MetaAPIClient:
             raise
     
     def _make_request(self, endpoint: str, method: str = "GET", data: Optional[Dict] = None) -> Dict[str, Any]:
-        """Make a request to Meta's API"""
+        """Make a request to Meta's API with retry, backoff, and caching.
+
+        - GET requests are cached for CACHE_TTL seconds to reduce duplicate calls.
+        - Rate limit errors (code 80004) trigger exponential backoff retries.
+        - Monitors x-business-use-case-usage header to proactively throttle.
+        Ref: https://developers.facebook.com/docs/graph-api/overview/rate-limiting#ads-management
+        """
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
 
-        # Use access_token as query param (more reliable for Meta API) + appsecret_proof
         separator = "&" if "?" in url else "?"
         url = f"{url}{separator}access_token={self.access_token}"
         if self.appsecret_proof:
             url = f"{url}&appsecret_proof={self.appsecret_proof}"
 
-        headers = {
-            "Content-Type": "application/json"
-        }
+        # Cache check for GET requests
+        if method == "GET":
+            cached = self._cache.get(url)
+            if cached and (time.time() - cached["ts"]) < CACHE_TTL:
+                logger.debug(f"Cache hit for {endpoint}")
+                return cached["data"]
 
+        # Proactive throttle: if Meta says we're near the limit, wait before calling
+        if self._usage_pct >= THROTTLE_THRESHOLD:
+            wait = 30 if self._usage_pct < 90 else 60
+            logger.warning(f"API usage at {self._usage_pct:.0f}%, throttling for {wait}s")
+            time.sleep(wait)
+
+        headers = {"Content-Type": "application/json"}
+        last_error = None
+
+        for attempt in range(MAX_RETRIES + 1):
+            try:
+                if method == "GET":
+                    response = requests.get(url, headers=headers, timeout=self.timeout)
+                elif method == "POST":
+                    response = requests.post(url, headers=headers, json=data, timeout=self.timeout)
+                elif method == "PUT":
+                    response = requests.put(url, headers=headers, json=data, timeout=self.timeout)
+                elif method == "DELETE":
+                    response = requests.delete(url, headers=headers, timeout=self.timeout)
+                else:
+                    raise ValueError(f"Unsupported HTTP method: {method}")
+
+                # Parse Meta's rate limit usage headers
+                self._parse_usage_headers(response)
+
+                # Check for rate limit error before raise_for_status
+                if response.status_code in (400, 429):
+                    try:
+                        body = response.json()
+                        error = body.get("error", {})
+                        error_code = error.get("code")
+                        error_subcode = error.get("error_subcode")
+
+                        if error_code == 80004 or error_subcode == 2446079 or response.status_code == 429:
+                            backoff = INITIAL_BACKOFF * (BACKOFF_MULTIPLIER ** attempt)
+                            logger.warning(
+                                f"Rate limited (code={error_code}, subcode={error_subcode}). "
+                                f"Attempt {attempt + 1}/{MAX_RETRIES + 1}. Waiting {backoff}s..."
+                            )
+                            last_error = Exception(f"Rate limited: {error.get('message', 'Too many calls')}")
+                            if attempt < MAX_RETRIES:
+                                time.sleep(backoff)
+                                continue
+                            else:
+                                raise last_error
+                    except (ValueError, KeyError):
+                        pass
+
+                response.raise_for_status()
+                result = response.json()
+
+                # Cache successful GET responses
+                if method == "GET":
+                    self._cache[url] = {"data": result, "ts": time.time()}
+
+                return result
+
+            except requests.exceptions.RequestException as e:
+                last_error = e
+                if attempt < MAX_RETRIES and (
+                    isinstance(e, requests.exceptions.ConnectionError)
+                    or (hasattr(e, 'response') and e.response is not None and e.response.status_code >= 500)
+                ):
+                    backoff = INITIAL_BACKOFF * (BACKOFF_MULTIPLIER ** attempt)
+                    logger.warning(f"Request failed ({e}). Retrying in {backoff}s (attempt {attempt + 1}/{MAX_RETRIES + 1})")
+                    time.sleep(backoff)
+                    continue
+                logger.error(f"API request failed: {e}")
+                raise
+
+        raise last_error or Exception("Max retries exceeded")
+
+    def _parse_usage_headers(self, response: requests.Response) -> None:
+        """Parse Meta's rate limit usage headers to track current usage percentage.
+        Ref: https://developers.facebook.com/docs/graph-api/overview/rate-limiting#ads-management
+        """
+        usage_header = response.headers.get("x-business-use-case-usage") or response.headers.get("x-app-usage")
+        if not usage_header:
+            return
         try:
-            if method == "GET":
-                response = requests.get(url, headers=headers, timeout=self.timeout)
-            elif method == "POST":
-                response = requests.post(url, headers=headers, json=data, timeout=self.timeout)
-            elif method == "PUT":
-                response = requests.put(url, headers=headers, json=data, timeout=self.timeout)
-            elif method == "DELETE":
-                response = requests.delete(url, headers=headers, timeout=self.timeout)
-            else:
-                raise ValueError(f"Unsupported HTTP method: {method}")
+            usage_data = json.loads(usage_header)
+            if isinstance(usage_data, dict):
+                for _key, entries in usage_data.items():
+                    if isinstance(entries, list) and entries:
+                        entry = entries[0]
+                        self._usage_pct = max(
+                            entry.get("call_count", 0),
+                            entry.get("total_cputime", 0),
+                            entry.get("total_time", 0),
+                        )
+                        if self._usage_pct >= THROTTLE_THRESHOLD:
+                            logger.warning(f"Meta API usage: {self._usage_pct:.0f}% (threshold: {THROTTLE_THRESHOLD}%)")
+                        break
+        except (json.JSONDecodeError, TypeError, AttributeError):
+            pass
 
-            response.raise_for_status()
-            return response.json()
-            
-        except requests.exceptions.RequestException as e:
-            logger.error(f"API request failed: {e}")
-            raise
+    def clear_cache(self) -> None:
+        """Clear all cached API responses."""
+        self._cache.clear()
     
     def get_app_info(self) -> Dict[str, Any]:
         """Get information about the Meta app"""
@@ -229,6 +328,120 @@ class MetaAPIClient:
         }
         return self._make_request(endpoint, method="POST", data=data)
     
+    def _batch_fetch_by_ids(self, ids: List[str], fields: str, batch_size: int = 50) -> Dict[str, Dict[str, Any]]:
+        """Batch-fetch multiple objects by IDs using ?ids= parameter.
+
+        Ref: https://developers.facebook.com/docs/graph-api/using-graph-api/#multiid
+
+        Args:
+            ids: List of object IDs to fetch
+            fields: Comma-separated field names
+            batch_size: Max IDs per request (Meta limit is 50)
+
+        Returns:
+            Dict mapping object_id -> field data
+        """
+        result: Dict[str, Dict[str, Any]] = {}
+
+        for i in range(0, len(ids), batch_size):
+            batch = ids[i:i + batch_size]
+            ids_param = ",".join(batch)
+            try:
+                # Build URL manually to avoid double-slash issue with _make_request
+                url = f"{self.base_url}/?ids={ids_param}&fields={fields}"
+                separator = "&"
+                url = f"{url}{separator}access_token={self.access_token}"
+                if self.appsecret_proof:
+                    url = f"{url}&appsecret_proof={self.appsecret_proof}"
+
+                response = requests.get(url, headers={"Content-Type": "application/json"}, timeout=self.timeout)
+                response.raise_for_status()
+                data = response.json()
+
+                if isinstance(data, dict):
+                    for oid, obj in data.items():
+                        if isinstance(obj, dict) and not obj.get("error"):
+                            result[oid] = obj
+            except Exception as e:
+                logger.warning(f"Batch fetch failed (batch {i // batch_size + 1}): {e}")
+                # Fallback: fetch individually
+                for oid in batch:
+                    try:
+                        obj = self._make_request(f"{oid}?fields={fields}")
+                        if isinstance(obj, dict) and obj.get("id"):
+                            result[oid] = obj
+                    except Exception:
+                        pass
+
+        return result
+
+    def get_creative_thumbnails(self, creative_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+        """Batch-fetch creative thumbnail URLs for a list of creative IDs.
+
+        Uses a 3-step approach:
+        1. Fetch creative objects with thumbnail_url, image_url, video_id
+        2. For video creatives missing thumbnails, fetch video picture field
+        3. Build final result with best available thumbnail for each creative
+
+        Reference:
+        - https://developers.facebook.com/docs/marketing-api/reference/ad-creative/
+        - https://developers.facebook.com/docs/graph-api/reference/video/thumbnails/
+        - https://stackoverflow.com/questions/27801279/how-do-i-retrieve-thumbnail-from-facebook-ad-api
+
+        Args:
+            creative_ids: List of creative IDs to fetch thumbnails for
+
+        Returns:
+            Dict mapping creative_id -> {id, name, thumbnail_url, image_url, video_id, ...}
+        """
+        # Step 1: Batch-fetch creative details
+        creative_fields = "id,name,thumbnail_url,image_url,image_hash,video_id,object_type,object_story_spec"
+        result = self._batch_fetch_by_ids(creative_ids, creative_fields)
+
+        # Step 2: For creatives still missing thumbnail, try to extract from object_story_spec
+        for cid, data in result.items():
+            if not data.get("thumbnail_url") and not data.get("image_url"):
+                spec = data.get("object_story_spec", {})
+                # Video ads: object_story_spec.video_data.image_url
+                video_data = spec.get("video_data", {})
+                if video_data.get("image_url"):
+                    data["thumbnail_url"] = video_data["image_url"]
+                # Link ads: object_story_spec.link_data.image_hash or picture
+                link_data = spec.get("link_data", {})
+                if not data.get("thumbnail_url") and link_data.get("picture"):
+                    data["thumbnail_url"] = link_data["picture"]
+                if not data.get("thumbnail_url") and link_data.get("image_url"):
+                    data["thumbnail_url"] = link_data["image_url"]
+                # Photo ads: object_story_spec.photo_data.url
+                photo_data = spec.get("photo_data", {})
+                if not data.get("thumbnail_url") and photo_data.get("url"):
+                    data["thumbnail_url"] = photo_data["url"]
+
+        # Step 3: For video creatives STILL missing thumbnail, fetch video's picture field
+        video_ids_map: Dict[str, str] = {}  # video_id -> creative_id
+        for cid, data in result.items():
+            if not data.get("thumbnail_url") and not data.get("image_url"):
+                vid = data.get("video_id")
+                if not vid:
+                    # Also check object_story_spec for video_id
+                    vid = data.get("object_story_spec", {}).get("video_data", {}).get("video_id")
+                if vid:
+                    video_ids_map[vid] = cid
+
+        if video_ids_map:
+            video_data = self._batch_fetch_by_ids(list(video_ids_map.keys()), "id,picture")
+            for vid, vdata in video_data.items():
+                if vdata.get("picture"):
+                    cid = video_ids_map.get(vid)
+                    if cid and cid in result:
+                        result[cid]["thumbnail_url"] = vdata["picture"]
+
+        # Clean up: remove object_story_spec from result (it's large and not needed by frontend)
+        for cid in result:
+            result[cid].pop("object_story_spec", None)
+
+        return result
+
     def get_campaigns_detailed(self, limit: int = 25, date_preset: str = "last_30d") -> List[Dict[str, Any]]:
         """Get campaigns with detailed ad sets and ads using nested field requests
         
@@ -252,32 +465,32 @@ class MetaAPIClient:
         # Use nested fields to get campaigns with their ad sets and ads in a single call
         # Enhanced field list for optimization modules
         # Added: video metrics, landing page metrics, action_values for ROAS
-        fields = (
-            "id,name,status,objective,created_time,updated_time,daily_budget,lifetime_budget,"
-            "insights{spend,impressions,clicks,ctr,cpc,cpm,reach,frequency,"
+        # Enhanced field list with video_3_sec_watched_actions and video_thruplay_watched_actions
+        # for hook rate and hold rate calculations
+        insight_fields = (
+            "spend,impressions,clicks,ctr,cpc,cpm,reach,frequency,"
             "actions,action_values,cost_per_action_type,"
+            "video_3_sec_watched_actions,video_thruplay_watched_actions,"
             "video_30_sec_watched_actions,video_p25_watched_actions,video_p50_watched_actions,"
             "video_p75_watched_actions,video_p100_watched_actions,"
-            "inline_link_clicks,outbound_clicks,landing_page_views},"
-            "adsets{id,name,status,effective_status,daily_budget,lifetime_budget,optimization_goal,created_time,updated_time,"
-            "targeting,bid_strategy,pacing_type,"
-            "insights{spend,impressions,clicks,ctr,cpc,cpm,reach,frequency,"
-            "actions,action_values,cost_per_action_type,"
-            "video_30_sec_watched_actions,video_p25_watched_actions,video_p50_watched_actions,"
-            "video_p75_watched_actions,video_p100_watched_actions,"
-            "inline_link_clicks,outbound_clicks,landing_page_views},"
-            "ads{id,name,status,effective_status,creative{id,name,object_story_spec,asset_feed_spec},created_time,updated_time,"
-            "insights{spend,impressions,clicks,ctr,cpc,cpm,reach,frequency,"
-            "actions,action_values,cost_per_action_type,"
-            "video_30_sec_watched_actions,video_p25_watched_actions,video_p50_watched_actions,"
-            "video_p75_watched_actions,video_p100_watched_actions,"
-            "inline_link_clicks,outbound_clicks,landing_page_views}}}"
+            "inline_link_clicks,outbound_clicks,landing_page_views"
         )
-        
+        # Use .date_preset() modifier on nested insights fields so Meta knows which date range
+        # to use for metrics. Without this, Meta returns empty insights arrays.
+        # Ref: https://developers.facebook.com/docs/marketing-api/insights/parameters/v22.0
+        fields = (
+            f"id,name,status,objective,created_time,updated_time,daily_budget,lifetime_budget,"
+            f"insights.date_preset({date_preset}){{{insight_fields}}},"
+            f"adsets{{id,name,status,effective_status,daily_budget,lifetime_budget,optimization_goal,created_time,updated_time,"
+            f"targeting,bid_strategy,pacing_type,"
+            f"insights.date_preset({date_preset}){{{insight_fields}}},"
+            f"ads{{id,name,status,effective_status,creative{{id}},created_time,updated_time,"
+            f"insights.date_preset({date_preset}){{{insight_fields}}}}}}}"
+        )
+
         params = {
             "limit": limit,
             "fields": fields,
-            "date_preset": date_preset  # Pass date_preset as a query parameter for insights
         }
         
         try:
@@ -377,7 +590,29 @@ class MetaAPIClient:
                             del ad["insights"]
                         else:
                             ad["performance_metrics"] = {}
-            
+
+            # Batch-fetch creative thumbnails and merge back into ads
+            try:
+                creative_ids = set()
+                for campaign in campaigns:
+                    for ad_set in campaign.get("ad_sets", []):
+                        for ad in ad_set.get("ads", []):
+                            cid = ad.get("creative", {}).get("id")
+                            if cid:
+                                creative_ids.add(cid)
+
+                if creative_ids:
+                    thumbnails = self.get_creative_thumbnails(list(creative_ids))
+                    # Merge thumbnails back into ad creative objects
+                    for campaign in campaigns:
+                        for ad_set in campaign.get("ad_sets", []):
+                            for ad in ad_set.get("ads", []):
+                                cid = ad.get("creative", {}).get("id")
+                                if cid and cid in thumbnails:
+                                    ad["creative"] = {**ad.get("creative", {}), **thumbnails[cid]}
+            except Exception as e:
+                logger.warning(f"Failed to fetch creative thumbnails: {e}")
+
             return campaigns
             
         except Exception as e:
@@ -787,6 +1022,91 @@ class MetaAPIClient:
         except requests.exceptions.RequestException as e:
             logger.error(f"Failed to update automated rule status: {e}")
             raise
+
+    def get_age_gender_breakdown(self, object_id: str, date_preset: str = "last_7d") -> List[Dict[str, Any]]:
+        """Get performance breakdown by age and gender
+
+        Args:
+            object_id: Campaign, AdSet, or Ad ID
+            date_preset: Date range preset
+
+        Returns:
+            List of insights broken down by age and gender
+        """
+        return self.get_insights_with_breakdowns(
+            object_id,
+            breakdowns=["age", "gender"],
+            date_preset=date_preset
+        )
+
+    def get_daily_breakdown(self, object_id: str, date_preset: str = "last_7d") -> List[Dict[str, Any]]:
+        """Get performance breakdown by day for sparkline/trend data
+
+        Args:
+            object_id: Campaign, AdSet, or Ad ID
+            date_preset: Date range preset
+
+        Returns:
+            List of daily insights sorted by date
+        """
+        return self.get_insights_with_breakdowns(
+            object_id,
+            time_increment="1",
+            date_preset=date_preset
+        )
+
+    def get_pixel_quality(self) -> Dict[str, Any]:
+        """Get pixel health and event statistics for the ad account
+
+        Fetches AdsPixel data and per-event stats using the Meta Marketing API.
+        Reference: https://developers.facebook.com/docs/marketing-api/reference/ads-pixel/
+        Reference: https://developers.facebook.com/docs/marketing-api/reference/ads-pixel/stats/
+
+        Returns:
+            Dict with pixel info and event stats
+        """
+        try:
+            # Step 1: Get pixels for the ad account
+            endpoint = f"act_{self.ad_account_id}/adspixels"
+            params = {
+                "fields": "id,name,last_fired_time,is_unavailable,enable_automatic_matching,automatic_matching_fields"
+            }
+            response = self._make_request(f"{endpoint}?{'&'.join([f'{k}={v}' for k, v in params.items()])}")
+            pixels = response.get("data", [])
+
+            if not pixels:
+                return {"pixels": [], "events": []}
+
+            pixel = pixels[0]  # Primary pixel
+            pixel_id = pixel.get("id")
+
+            # Step 2: Get event stats for the pixel (last 7 days)
+            import time as _time
+            end_time = int(_time.time())
+            start_time = end_time - (7 * 24 * 60 * 60)
+
+            stats_endpoint = f"{pixel_id}/stats"
+            stats_params = {
+                "aggregation": "event",
+                "start_time": start_time,
+                "end_time": end_time
+            }
+
+            try:
+                stats_response = self._make_request(f"{stats_endpoint}?{'&'.join([f'{k}={v}' for k, v in stats_params.items()])}")
+                event_stats = stats_response.get("data", [])
+            except Exception as e:
+                logger.warning(f"Failed to get pixel stats: {e}")
+                event_stats = []
+
+            return {
+                "pixel": pixel,
+                "events": event_stats
+            }
+
+        except Exception as e:
+            logger.error(f"Failed to get pixel quality: {e}")
+            return {"pixel": None, "events": []}
 
     def test_connection(self) -> bool:
         """Test the connection to Meta's API"""

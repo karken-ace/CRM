@@ -144,20 +144,24 @@ class ApiService {
     return this.api.get(`/meta/account?agent_id=${agentId}`);
   }
 
-  async getMetaCampaigns(agentId: string): Promise<{ data: any }> {
-    return this.api.get(`/meta/campaigns?agent_id=${agentId}`);
+  async getMetaCampaigns(agentId: string, datePreset?: string): Promise<{ data: any }> {
+    const dp = datePreset ? `&date_preset=${datePreset}` : '';
+    return this.api.get(`/meta/campaigns?agent_id=${agentId}${dp}`);
   }
 
-  async getMetaInsights(agentId: string): Promise<{ data: any }> {
-    return this.api.get(`/meta/insights?agent_id=${agentId}`);
+  async getMetaInsights(agentId: string, datePreset?: string): Promise<{ data: any }> {
+    const dp = datePreset ? `&date_preset=${datePreset}` : '';
+    return this.api.get(`/meta/insights?agent_id=${agentId}${dp}`);
   }
 
-  async getHierarchicalCampaigns(agentId: string): Promise<{ data: any }> {
-    return this.api.get(`/meta/campaigns/hierarchical?agent_id=${agentId}`);
+  async getHierarchicalCampaigns(agentId: string, datePreset?: string): Promise<{ data: any }> {
+    const dp = datePreset ? `&date_preset=${datePreset}` : '';
+    return this.api.get(`/meta/campaigns/hierarchical?agent_id=${agentId}${dp}`);
   }
 
-  async getCampaignAdSets(agentId: string, campaignId: string): Promise<{ data: any }> {
-    return this.api.get(`/meta/campaigns/${campaignId}/adsets?agent_id=${agentId}`);
+  async getCampaignAdSets(agentId: string, campaignId: string, datePreset?: string): Promise<{ data: any }> {
+    const dp = datePreset ? `&date_preset=${datePreset}` : '';
+    return this.api.get(`/meta/campaigns/${campaignId}/adsets?agent_id=${agentId}${dp}`);
   }
 
   async getAdSetAds(agentId: string, adsetId: string): Promise<{ data: any }> {
@@ -174,6 +178,30 @@ class ApiService {
 
   async getAdSetDemographics(agentId: string, adsetId: string): Promise<{ data: any }> {
     return this.api.get(`/meta/demographics/${adsetId}?agent_id=${agentId}`);
+  }
+
+  // Breakdown & Analytics endpoints
+  async getAgeGenderBreakdown(agentId: string, campaignId: string, datePreset?: string): Promise<{ data: any }> {
+    const dp = datePreset ? `&date_preset=${datePreset}` : '';
+    return this.api.get(`/meta/breakdowns/age-gender/${campaignId}?agent_id=${agentId}${dp}`);
+  }
+
+  async getPlatformBreakdown(agentId: string, campaignId: string, datePreset?: string): Promise<{ data: any }> {
+    const dp = datePreset ? `&date_preset=${datePreset}` : '';
+    return this.api.get(`/meta/breakdowns/platform/${campaignId}?agent_id=${agentId}${dp}`);
+  }
+
+  async getDailyBreakdown(agentId: string, campaignId: string, datePreset?: string): Promise<{ data: any }> {
+    const dp = datePreset ? `&date_preset=${datePreset}` : '';
+    return this.api.get(`/meta/breakdowns/daily/${campaignId}?agent_id=${agentId}${dp}`);
+  }
+
+  async getTimeComparison(agentId: string, campaignId: string): Promise<{ data: any }> {
+    return this.api.get(`/meta/time-comparison/${campaignId}?agent_id=${agentId}`);
+  }
+
+  async getPixelQuality(agentId: string): Promise<{ data: any }> {
+    return this.api.get(`/meta/pixel-quality?agent_id=${agentId}`);
   }
 
   // Ad Set Rules endpoints
@@ -279,6 +307,14 @@ class ApiService {
     });
   }
 
+  async analyzeCreative(agentId: string, creativeData: any, campaignContext?: any): Promise<{ data: any }> {
+    return this.api.post('/api/optimization-insights/creative-analysis', {
+      agent_id: agentId,
+      creative_data: creativeData,
+      campaign_context: campaignContext,
+    });
+  }
+
   async updateCampaignConfig(
     agentId: string,
     campaignId: string,
@@ -303,6 +339,30 @@ class ApiService {
       entity_id: entityId,
       action_params: actionParams,
     });
+  }
+
+  // Notification endpoints
+  async getNotifications(agentId?: string, isRead?: boolean): Promise<{ data: any[] }> {
+    const params: any = {};
+    if (agentId) params.agent_id = agentId;
+    if (isRead !== undefined) params.is_read = isRead;
+    return this.api.get('/api/notifications/', { params });
+  }
+
+  async createNotification(notification: any): Promise<{ data: any }> {
+    return this.api.post('/api/notifications/', notification);
+  }
+
+  async markNotificationRead(notifId: string): Promise<void> {
+    return this.api.patch(`/api/notifications/${notifId}/read`);
+  }
+
+  async markAllNotificationsRead(): Promise<void> {
+    return this.api.patch('/api/notifications/read-all');
+  }
+
+  async deleteNotification(notifId: string): Promise<void> {
+    return this.api.delete(`/api/notifications/${notifId}`);
   }
 
   async updateAdSetBudget(

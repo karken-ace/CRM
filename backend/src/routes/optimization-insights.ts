@@ -82,14 +82,19 @@ router.post('/analyze', authenticate, requireRoles('USER', 'ADMIN'), async (req:
     }
     
     // Fetch campaign and ad sets data from agent
-    const agentUrl = `${config.agent.baseUrl}/meta/campaigns/${campaign_id}/adsets`;
+    const agentUrl = `${config.agent.baseUrl}/meta/campaigns/${campaign_id}/adsets?date_preset=last_30d`;
     const response = await axios.get(agentUrl, { timeout: 15000 });
     const adSets = response.data?.ad_sets || response.data?.data || [];
-    
+
     if (adSets.length === 0) {
-      return res.status(404).json({ detail: 'No ad sets found for this campaign' });
+      return res.json({
+        campaign_id,
+        recommendations: [],
+        summary: { total_recommendations: 0, critical_issues: 0, opportunities: 0, total_estimated_savings: 0, total_estimated_revenue_increase: 0 },
+        analyzed_at: new Date().toISOString(),
+      });
     }
-    
+
     // Enrich with computed metrics
     const enrichedAdSets = enrichArrayWithComputedMetrics(adSets);
     
@@ -190,14 +195,19 @@ router.post('/module/:module_name', authenticate, requireRoles('USER', 'ADMIN'),
     }
     
     // Fetch ad sets data
-    const agentUrl = `${config.agent.baseUrl}/meta/campaigns/${campaign_id}/adsets`;
+    const agentUrl = `${config.agent.baseUrl}/meta/campaigns/${campaign_id}/adsets?date_preset=last_30d`;
     const response = await axios.get(agentUrl, { timeout: 15000 });
     const adSets = response.data?.ad_sets || response.data?.data || [];
-    
+
     if (adSets.length === 0) {
-      return res.status(404).json({ detail: 'No ad sets found for this campaign' });
+      return res.json({
+        campaign_id,
+        recommendations: [],
+        summary: { total_recommendations: 0, critical_issues: 0, opportunities: 0, total_estimated_savings: 0, total_estimated_revenue_increase: 0 },
+        analyzed_at: new Date().toISOString(),
+      });
     }
-    
+
     // Enrich with computed metrics
     const enrichedAdSets = enrichArrayWithComputedMetrics(adSets);
     
@@ -434,6 +444,35 @@ router.post('/execute-action', authenticate, requireRoles('USER', 'ADMIN'), asyn
     res.status(500).json({
       success: false,
       detail: errorMessage,
+    });
+  }
+});
+
+/**
+ * AI Creative Analysis
+ * Analyzes a specific ad creative using OpenAI and returns insights, brief, and hook variants
+ */
+router.post('/creative-analysis', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRequest, res: Response) => {
+  try {
+    const { agent_id, creative_data, campaign_context } = req.body;
+
+    if (!agent_id || !creative_data) {
+      return res.status(400).json({ detail: 'agent_id and creative_data are required' });
+    }
+
+    // Import analyzeCreative dynamically to avoid circular deps
+    const { analyzeCreative } = await import('../utils/ai');
+    const result = await analyzeCreative(creative_data, campaign_context);
+
+    res.json({
+      success: true,
+      data: result,
+    });
+  } catch (error: any) {
+    console.error('Creative analysis error:', error);
+    res.status(500).json({
+      success: false,
+      detail: error.message || 'Creative analysis failed',
     });
   }
 });

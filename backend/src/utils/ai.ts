@@ -695,6 +695,209 @@ Focus exclusively on strategies that will INCREASE the number of conversions and
   return JSON.parse(content);
 }
 
+// ── Creative Analysis with AI ────────────────────────────────────────────
+
+export interface CreativeAnalysisResult {
+  analysis: {
+    hook: string;
+    visual: string;
+    emotion: string;
+    cta: string;
+    hookLift: string;
+    ctrLift: string;
+    budget: string;
+  };
+  brief: {
+    title: string;
+    concept: string;
+    visual: string;
+    script: string;
+    format: string;
+  };
+  hooks: string[];
+}
+
+export async function analyzeCreative(
+  creativeData: any,
+  campaignContext?: any
+): Promise<CreativeAnalysisResult> {
+  const fallback = generateFallbackCreativeAnalysis(creativeData);
+
+  if (!config.openai.apiKey) {
+    return fallback;
+  }
+
+  const systemPrompt = `You are ACES AI, an expert Meta advertising creative analyst. You analyze ad creatives and generate actionable insights based on performance data.
+
+You MUST respond with a JSON object matching this EXACT structure:
+{
+  "analysis": {
+    "hook": "1-2 sentence analysis of the ad's opening hook effectiveness",
+    "visual": "1-2 sentence analysis of visual composition and style",
+    "emotion": "1-2 sentence analysis of emotional resonance with the audience",
+    "cta": "1-2 sentence analysis of the call-to-action clarity and effectiveness",
+    "hookLift": "predicted hook rate improvement if recommendations are applied, e.g. '+8-15%'",
+    "ctrLift": "predicted CTR improvement, e.g. '+0.3-0.5%'",
+    "budget": "recommended daily test budget, e.g. '$50/day'"
+  },
+  "brief": {
+    "title": "A short name for the new creative variation (3-5 words)",
+    "concept": "2-3 sentences describing the new creative concept. Use <b>bold</b> for emphasis.",
+    "visual": "2-3 sentences on visual direction. Use <b>bold</b> for key techniques.",
+    "script": "Script structure with timestamps. Use <b>bold</b> for section labels. e.g. '<b>0-2s:</b> Hook · <b>2-8s:</b> Problem'",
+    "format": "Format spec. Use <b>bold</b> for key specs. e.g. '<b>15-20 seconds</b> · Vertical 9:16'"
+  },
+  "hooks": ["hook variant 1 in quotes", "hook variant 2", "hook variant 3", "hook variant 4"]
+}
+
+RULES:
+- Every field must be filled with specific, actionable content
+- Tailor ALL analysis to the actual performance metrics provided
+- Hook variants must be different angles/approaches, not slight rewrites
+- If ROAS is high (>2.5x), focus on scaling and replication strategies
+- If ROAS is low (<1.5x), focus on what needs fixing
+- If creative is new (<3 days), be encouraging but suggest early tests
+- Make briefs specific to the ad format (Video vs Image vs Carousel vs Dynamic)
+- Use plain language a media buyer would use, not marketing jargon`;
+
+  const roas = creativeData.roas || 0;
+  const hookRate = creativeData.hookRate;
+  const ctr = creativeData.ctr || 0;
+  const freq = creativeData.frequency || 0;
+  const spend = creativeData.spend || 0;
+  const purchases = creativeData.purchases || 0;
+  const format = creativeData.format || 'Unknown';
+  const status = creativeData.status || 'active';
+  const daysRunning = creativeData.createdTime
+    ? Math.max(1, Math.round((Date.now() - new Date(creativeData.createdTime).getTime()) / 86400000))
+    : 0;
+
+  const userPrompt = `Analyze this Meta ad creative and generate insights:
+
+CREATIVE: "${creativeData.name}"
+Format: ${format}
+Campaign: ${creativeData.campaignName || 'Unknown'}
+Ad Set: ${creativeData.adSetName || 'Unknown'}
+Status: ${status}
+Days running: ${daysRunning}
+
+PERFORMANCE METRICS:
+- ROAS: ${roas > 0 ? roas.toFixed(2) + 'x' : 'No purchase data'}
+- Hook Rate: ${hookRate !== null && hookRate !== undefined ? hookRate.toFixed(1) + '%' : 'N/A (not a video)'}
+- CTR: ${ctr > 0 ? ctr.toFixed(2) + '%' : '0%'}
+- Frequency: ${freq > 0 ? freq.toFixed(1) : 'N/A'}
+- Amount Spent: $${spend.toFixed(2)}
+- Purchases: ${purchases}
+- Impressions: ${creativeData.impressions || 0}
+${campaignContext ? `
+CAMPAIGN CONTEXT:
+- Campaign objective: ${campaignContext.objective || 'Unknown'}
+- Campaign total spend: $${campaignContext.totalSpend?.toFixed(2) || '0'}
+- Campaign ROAS: ${campaignContext.roas?.toFixed(2) || 'N/A'}x
+- Number of ads in campaign: ${campaignContext.adCount || 'Unknown'}
+` : ''}
+BENCHMARKS:
+- Good ROAS: >2.5x | Average: 1.5-2.5x | Poor: <1.5x
+- Good Hook Rate: >40% | Average: 25-40% | Poor: <25%
+- Good CTR: >2% | Average: 1-2% | Poor: <1%
+- High Frequency (fatigue risk): >3.5
+
+Based on these metrics, provide your analysis. Be specific about what's working, what's not, and what to do next. Reference the actual numbers.`;
+
+  try {
+    const response = await axios.post(
+      'https://api.openai.com/v1/chat/completions',
+      {
+        model: 'gpt-4o',
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        temperature: 0.5,
+        response_format: { type: 'json_object' },
+      },
+      {
+        headers: {
+          'Authorization': `Bearer ${config.openai.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        timeout: 30000,
+      }
+    );
+
+    const content = response.data.choices[0]?.message?.content;
+    const parsed = JSON.parse(content);
+
+    // Validate structure
+    if (parsed.analysis && parsed.brief && Array.isArray(parsed.hooks)) {
+      return parsed as CreativeAnalysisResult;
+    }
+
+    console.error('AI returned unexpected structure, using fallback');
+    return fallback;
+  } catch (error: any) {
+    console.error('Creative AI analysis failed:', error.message);
+    return fallback;
+  }
+}
+
+function generateFallbackCreativeAnalysis(c: any): CreativeAnalysisResult {
+  const roas = c.roas || 0;
+  const hookRate = c.hookRate;
+  const ctr = c.ctr || 0;
+  const freq = c.frequency || 0;
+  const isVideo = c.format === 'Video';
+
+  return {
+    analysis: {
+      hook: hookRate && hookRate > 40
+        ? `Strong hook at ${hookRate.toFixed(0)}% — captures attention effectively in the first seconds.`
+        : hookRate !== null
+        ? `Hook rate at ${hookRate.toFixed(0)}% is below the 40% benchmark. Consider opening with a bolder problem statement or question.`
+        : 'Not applicable for this format — hook rate is measured for video ads only.',
+      visual: isVideo
+        ? 'Video format — handheld, authentic footage tends to outperform polished studio content on Meta. Quick cuts (1-2s) keep attention.'
+        : c.format === 'Carousel'
+        ? 'Carousel — the lead card drives all engagement. First image should feature a face or transformation, not just a product.'
+        : 'Static image — clean composition with a clear focal point. Faces outperform product-only shots by 30-40% on average.',
+      emotion: roas >= 2.5
+        ? `Strong emotional resonance — ${roas.toFixed(1)}x ROAS suggests the creative connects well with audience desires and pain points.`
+        : roas > 0
+        ? `Moderate emotional impact at ${roas.toFixed(1)}x ROAS. Consider shifting from rational appeal (features/price) to transformation stories.`
+        : 'Limited conversion data available. Focus on building emotional connection through relatable scenarios.',
+      cta: ctr >= 2
+        ? `CTA is effective — ${ctr.toFixed(1)}% CTR shows people are taking action. Keep it soft and curiosity-driven.`
+        : `CTR at ${ctr.toFixed(2)}% needs improvement. Try softer language like "see the results" instead of "Shop Now".`,
+      hookLift: hookRate && hookRate < 40 ? '+8-15%' : '+3-5%',
+      ctrLift: ctr < 2 ? '+0.5-0.8%' : '+0.2-0.4%',
+      budget: roas >= 2.5 ? '$100/day' : freq > 4 ? '$0 — pause first' : '$50/day',
+    },
+    brief: {
+      title: roas >= 2.5 ? 'Scale Variation' : freq > 4 ? 'Fresh Replacement' : 'Optimized Iteration',
+      concept: roas >= 2.5
+        ? 'Build on this winner. Keep the <b>core emotional hook</b> but test a new angle — add social proof or third-party validation for extra credibility.'
+        : 'Rethink the creative approach. Lead with a <b>transformation outcome</b> instead of features or discounts. Show the result first, then explain how.',
+      visual: isVideo
+        ? 'Keep authentic, handheld feel. Add <b>close-up shots at 6-8 seconds</b>. Quick cuts (1.2s avg). End on results.'
+        : 'Lead with a <b>face or transformation image</b>, not product alone. Lifestyle setting, not studio. Minimal text overlay.',
+      script: isVideo
+        ? '<b>0-2s:</b> Hook (problem/question) · <b>2-8s:</b> Agitation · <b>8-14s:</b> Product reveal · <b>14-18s:</b> Result + CTA'
+        : '<b>Headline:</b> Transformation statement · <b>Sub:</b> Social proof or specific result · <b>CTA:</b> Soft, curiosity-driven',
+      format: isVideo
+        ? '<b>15-20 seconds</b> · Vertical 9:16 for Reels · Square 1:1 for Feed'
+        : c.format === 'Carousel'
+        ? '<b>5 cards</b> · Square 1:1 · Each card must work standalone'
+        : '<b>Static image</b> · Square 1:1 for Feed',
+    },
+    hooks: [
+      '"Everyone keeps asking what changed. Here\'s what it was."',
+      '"I almost didn\'t try this. Biggest mistake I nearly made."',
+      '"My friend stopped mid-conversation to ask about this."',
+      '"I\'ve tried everything else. This is the only one that worked."',
+    ],
+  };
+}
+
 function getConversions(metrics: any): number {
   if (!metrics.actions || !Array.isArray(metrics.actions)) return 0;
   const purchase = metrics.actions.find((a: any) =>

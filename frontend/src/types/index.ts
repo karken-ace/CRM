@@ -325,3 +325,30 @@ export interface PasswordResetConfirm {
   password: string;
 }
 
+// Notification Types
+export interface NotificationAction {
+  label: string;
+  action_type: string;
+  params?: Record<string, any>;
+}
+
+export interface Notification {
+  id: string;
+  user_id: string;
+  agent_id: string;
+  campaign_id?: string;
+  type: 'critical' | 'warning' | 'scale' | 'info' | 'success';
+  title: string;
+  message: string;
+  detail?: string;
+  priority: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+  source: 'optimization' | 'rule' | 'system' | 'manual';
+  related_entity_id?: string;
+  related_entity_name?: string;
+  actions?: NotificationAction[];
+  is_read: boolean;
+  is_dismissed: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
