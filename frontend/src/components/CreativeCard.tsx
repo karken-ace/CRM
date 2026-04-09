@@ -84,11 +84,11 @@ const CreativeCard: React.FC<CreativeCardProps> = ({ creative, onAnalyze, onActi
             ✨ AI Analyze
           </button>
           <div className="flex gap-[6px]">
+            <button onClick={(e) => { e.stopPropagation(); onAction?.('clone', c); }} className="flex-1 py-2 px-[6px] rounded-lg text-[#A78BFA] text-[11.5px] font-semibold flex items-center justify-center gap-[5px] cursor-pointer border transition-colors hover:bg-[rgba(124,58,237,0.25)]" style={{ background: 'rgba(124,58,237,0.15)', borderColor: 'rgba(124,58,237,0.3)' }}>
+              ✦ Clone
+            </button>
             <button onClick={(e) => { e.stopPropagation(); onAction?.('preview', c); }} className="flex-1 py-2 px-[6px] rounded-lg text-[rgba(255,255,255,0.85)] text-[11.5px] font-semibold flex items-center justify-center gap-[5px] cursor-pointer border transition-colors" style={{ background: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.15)' }}>
               👁 Preview
-            </button>
-            <button onClick={(e) => { e.stopPropagation(); onAction?.('duplicate', c); }} className="flex-1 py-2 px-[6px] rounded-lg text-[rgba(255,255,255,0.85)] text-[11.5px] font-semibold flex items-center justify-center gap-[5px] cursor-pointer border transition-colors" style={{ background: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.15)' }}>
-              ⧉ Duplicate
             </button>
             {c.status === 'kill' ? (
               <button onClick={(e) => { e.stopPropagation(); onAction?.('kill', c); }} className="flex-1 py-2 px-[6px] rounded-lg text-[#FCA5A5] text-[11.5px] font-semibold flex items-center justify-center gap-[5px] cursor-pointer border transition-colors hover:bg-[rgba(239,68,68,0.35)]" style={{ background: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.15)' }}>

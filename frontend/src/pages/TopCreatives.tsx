@@ -4,6 +4,7 @@ import { useAgent } from '../contexts/AgentContext';
 import { useDateRange } from '../contexts/DateRangeContext';
 import CreativeCard, { CreativeData } from '../components/CreativeCard';
 import CreativeAnalysisPanel from '../components/CreativeAnalysisPanel';
+import CloneWinnerPanel from '../components/CloneWinnerPanel';
 import { showToast } from '../components/Toast';
 
 /* ─── Helpers ────────────────────────────────────────────────────────────── */
@@ -81,6 +82,8 @@ const TopCreatives: React.FC = () => {
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [selectedCreative, setSelectedCreative] = useState<CreativeData | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [cloneCreative, setCloneCreative] = useState<CreativeData | null>(null);
+  const [clonePanelOpen, setClonePanelOpen] = useState(false);
 
   // Fetch and process data
   useEffect(() => {
@@ -230,8 +233,15 @@ const TopCreatives: React.FC = () => {
     setPanelOpen(true);
   };
 
+  const handleClone = (creative: CreativeData) => {
+    setCloneCreative(creative);
+    setClonePanelOpen(true);
+  };
+
   const handleAction = (action: string, creative: CreativeData) => {
-    if (action === 'pause' || action === 'kill') {
+    if (action === 'clone') {
+      handleClone(creative);
+    } else if (action === 'pause' || action === 'kill') {
       if (!selectedAgent) return;
       apiService.executeRecommendationAction(selectedAgent.id, 'pause', creative.id)
         .then(() => showToast(`${creative.name} paused`, 'success'))
@@ -277,7 +287,7 @@ const TopCreatives: React.FC = () => {
             </div>
           </div>
           <button
-            onClick={() => handleAnalyze(winner)}
+            onClick={() => handleClone(winner)}
             className="flex items-center gap-2 py-[11px] px-5 rounded-[10px] text-white text-[13.5px] font-bold cursor-pointer border-none shrink-0 whitespace-nowrap transition-all hover:-translate-y-[1px]"
             style={{ background: 'linear-gradient(135deg, #7C3AED, #6D28D9)', boxShadow: '0 4px 16px rgba(124,58,237,0.35)' }}
           >
@@ -355,6 +365,7 @@ const TopCreatives: React.FC = () => {
       )}
 
       {/* Analysis Panel */}
+      {/* AI Analysis Panel (quick analysis) */}
       <CreativeAnalysisPanel
         creative={selectedCreative}
         isOpen={panelOpen}
@@ -365,6 +376,23 @@ const TopCreatives: React.FC = () => {
           totalSpend: allCreatives.reduce((s, c) => s + c.spend, 0),
           roas: (() => { const s = allCreatives.reduce((a, c) => a + c.spend, 0); const r = allCreatives.reduce((a, c) => a + c.roas * c.spend, 0); return s > 0 ? r / s : 0; })(),
           adCount: allCreatives.length,
+        } : undefined}
+      />
+
+      {/* Clone Winner Panel (deep video analysis + concept generation) */}
+      <CloneWinnerPanel
+        isOpen={clonePanelOpen}
+        onClose={() => setClonePanelOpen(false)}
+        agentId={selectedAgent?.id}
+        adId={cloneCreative?.id}
+        creativeId={cloneCreative?.id}
+        adName={cloneCreative?.name}
+        thumbnailUrl={cloneCreative?.thumbnailUrl}
+        performance={cloneCreative ? {
+          roas: cloneCreative.roas,
+          hook_rate: cloneCreative.hookRate || 0,
+          hold_rate: 0,
+          top_audience: cloneCreative.adSetName,
         } : undefined}
       />
     </div>

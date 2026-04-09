@@ -16,6 +16,7 @@ When you are going to update or add a new Meta API, you should reference https:/
 - **AI-Powered Rule Creation**: An AI chatbot (OpenAI-backed) helps users create automation rules via natural language, but the rules themselves execute deterministically.
 - **Sentiment Analysis**: Keyword-based sentiment analysis on ad comments to detect brand reputation risks (not ML-based — uses curated negative/positive keyword clusters).
 - **Automation Rules**: A rule executor that can PAUSE/ACTIVATE ad sets based on configurable conditions with rich operators (comparison, statistical, date/time, trend).
+- **Clone Winner (AI Creative Cloning)**: Two-step AI pipeline — (1) Google Gemini 2.5 Flash watches the winning video ad and returns structured analysis (transcript, storyboard, hook, marketing psychology), (2) Claude Sonnet uses the analysis + performance data to generate 5 new video concepts with different angles. Analysis is stored permanently per ad; concepts are cached per (ad_id, date_range) for 30 days. See `.claude/clone-winner.md` for full spec.
 
 ## Optimization Modules
 

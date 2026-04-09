@@ -606,6 +606,162 @@ def get_pixel_quality_endpoint():
         return {"status": "error", "message": f"Failed to get pixel quality: {str(e)}"}
 
 
+# ── Clone Winner: Gemini Video Analysis ──
+
+MASTER_ANALYSIS_PROMPT = """Analyze this video advertisement and return ONLY valid JSON.
+No preamble, no markdown fences. Exact structure:
+{
+  "transcript": "<word-for-word transcription of all spoken audio>",
+  "storyboard": [
+    { "time": "0-3s", "visual": "<what is on screen>", "audio": "<what is said>" },
+    { "time": "3-8s", "visual": "...", "audio": "..." }
+  ],
+  "hook": {
+    "type": "problem_statement | bold_claim | question | demonstration | social_proof",
+    "script": "<exact words spoken in first 3 seconds>",
+    "visual": "<what appears on screen in first 3 seconds>",
+    "pain_point_or_desire": "<the specific feeling or problem being triggered>"
+  },
+  "text_overlays": [
+    { "text": "<text shown on screen>", "purpose": "<why this works for sound-off viewers>" }
+  ],
+  "cta": {
+    "text": "<exact call to action wording>",
+    "timing": "<when does CTA appear>",
+    "friction_level": "low | medium | high"
+  },
+  "marketing_psychology": {
+    "primary_mechanism": "<the core reason this ad converts>",
+    "psychological_triggers": ["urgency", "social_proof"],
+    "winning_formula": "<one paragraph explaining why this works>"
+  },
+  "format": {
+    "style": "ugc | polished | talking_head | b_roll | animation",
+    "pacing": "slow | medium | fast",
+    "duration_seconds": 0,
+    "product_first_appears_at": 0
+  }
+}"""
+
+
+class CloneAnalyzeRequest(BaseModel):
+    creative_id: str
+
+
+@app.post("/meta/creatives/clone-analyze")
+def clone_analyze_creative(request: CloneAnalyzeRequest):
+    """Analyze a video ad creative using Google Gemini 2.5 Flash.
+
+    Downloads the ad video from Meta, uploads to Gemini, and returns
+    structured analysis (transcript, storyboard, hook, psychology).
+
+    This is Step 1 of the Clone Winner pipeline.
+    """
+    creative_id = request.creative_id
+
+    try:
+        if not meta_client.test_connection():
+            return {"status": "error", "message": "Meta API connection failed"}
+
+        # Step 1: Get video URL from creative
+        video_info = meta_client.get_creative_video_url(creative_id)
+        if not video_info or not video_info.get("source_url"):
+            return {
+                "status": "error",
+                "message": f"Could not get video URL for creative {creative_id}. This may not be a video ad.",
+            }
+
+        video_url = video_info["source_url"]
+        video_id = video_info["video_id"]
+
+        # Step 2: Download video to temp file
+        import tempfile
+        import requests as req_lib
+
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
+            tmp_path = tmp.name
+            resp = req_lib.get(video_url, timeout=120, stream=True)
+            resp.raise_for_status()
+            for chunk in resp.iter_content(chunk_size=8192):
+                tmp.write(chunk)
+
+        # Check file size (reject > 10 min / ~200MB)
+        file_size = os.path.getsize(tmp_path)
+        if file_size > 200 * 1024 * 1024:
+            os.unlink(tmp_path)
+            return {"status": "error", "message": "Video is too large (>200MB). Clone Winner works best with ads under 3 minutes."}
+
+        # Step 3: Upload to Gemini and analyze
+        try:
+            import google.generativeai as genai
+
+            gemini_key = os.environ.get("GEMINI_API_KEY") or config.get("gemini_api", {}).get("api_key", "")
+            if not gemini_key:
+                os.unlink(tmp_path)
+                return {"status": "error", "message": "GEMINI_API_KEY not configured"}
+
+            genai.configure(api_key=gemini_key)
+
+            # Upload video file
+            video_file = genai.upload_file(tmp_path, mime_type="video/mp4")
+
+            # Poll until processed
+            max_wait = 120  # seconds
+            waited = 0
+            while video_file.state.name == "PROCESSING" and waited < max_wait:
+                time.sleep(3)
+                waited += 3
+                video_file = genai.get_file(video_file.name)
+
+            if video_file.state.name == "FAILED":
+                os.unlink(tmp_path)
+                return {"status": "error", "message": "Gemini failed to process the video"}
+
+            # Generate analysis
+            model = genai.GenerativeModel("gemini-2.5-flash")
+            response = model.generate_content([video_file, MASTER_ANALYSIS_PROMPT])
+
+            # Parse response
+            response_text = response.text.strip()
+            # Strip markdown fences if present
+            if response_text.startswith("```"):
+                response_text = response_text.split("\n", 1)[1] if "\n" in response_text else response_text[3:]
+            if response_text.endswith("```"):
+                response_text = response_text[:-3]
+            response_text = response_text.strip()
+
+            analysis = json.loads(response_text)
+
+            # Cleanup
+            os.unlink(tmp_path)
+            try:
+                genai.delete_file(video_file.name)
+            except Exception:
+                pass
+
+            return {
+                "status": "success",
+                "creative_id": creative_id,
+                "video_id": video_id,
+                "creative_name": video_info.get("creative_name", ""),
+                "analysis": analysis,
+            }
+
+        except ImportError:
+            os.unlink(tmp_path)
+            return {"status": "error", "message": "google-generativeai package not installed. Run: pip install google-generativeai"}
+        except json.JSONDecodeError as e:
+            os.unlink(tmp_path)
+            return {"status": "error", "message": f"Gemini returned invalid JSON: {str(e)}"}
+        except Exception as e:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+            return {"status": "error", "message": f"Gemini analysis failed: {str(e)}"}
+
+    except Exception as e:
+        return {"status": "error", "message": f"Clone analyze failed: {str(e)}"}
+
+
 class AdSetStatusUpdate(BaseModel):
     status: str
 

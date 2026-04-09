@@ -15,6 +15,7 @@ import adSetRuleRoutes from './routes/ad-set-rules';
 import campaignInsightsRoutes from './routes/campaign-insights';
 import optimizationInsightsRoutes from './routes/optimization-insights';
 import notificationRoutes from './routes/notifications';
+import cloneWinnerRoutes from './routes/clone-winner';
 import { startBackgroundTasks } from './tasks';
 
 const app: Express = express();
@@ -44,6 +45,7 @@ app.use('/api/ad-set-rules', adSetRuleRoutes);
 app.use('/api/campaign-insights', campaignInsightsRoutes);
 app.use('/api/optimization-insights', optimizationInsightsRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/clone-winner', cloneWinnerRoutes);
 app.use('/meta', metaRoutes);
 
 // Error handling middleware

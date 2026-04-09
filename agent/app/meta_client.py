@@ -375,6 +375,58 @@ class MetaAPIClient:
 
         return result
 
+    def get_video_source_url(self, video_id: str) -> Optional[str]:
+        """Get the downloadable source URL for a Meta video.
+
+        Ref: https://developers.facebook.com/docs/graph-api/reference/video
+
+        Args:
+            video_id: Meta video object ID
+
+        Returns:
+            Video source URL string, or None if unavailable
+        """
+        try:
+            data = self._make_request(f"{video_id}?fields=source,picture")
+            return data.get("source") or data.get("picture")
+        except Exception as e:
+            logger.error(f"Failed to get video source URL for {video_id}: {e}")
+            return None
+
+    def get_creative_video_url(self, creative_id: str) -> Optional[Dict[str, Any]]:
+        """Get the video source URL and metadata for a creative.
+
+        Fetches the creative's video_id, then gets the video source URL.
+
+        Args:
+            creative_id: Meta creative ID
+
+        Returns:
+            Dict with {video_id, source_url, thumbnail_url} or None
+        """
+        try:
+            creative = self._make_request(f"{creative_id}?fields=id,name,video_id,thumbnail_url,object_story_spec")
+            video_id = creative.get("video_id")
+
+            # Also check object_story_spec for video_id
+            if not video_id:
+                video_id = creative.get("object_story_spec", {}).get("video_data", {}).get("video_id")
+
+            if not video_id:
+                logger.warning(f"Creative {creative_id} has no video_id — may not be a video ad")
+                return None
+
+            source_url = self.get_video_source_url(video_id)
+            return {
+                "video_id": video_id,
+                "source_url": source_url,
+                "thumbnail_url": creative.get("thumbnail_url"),
+                "creative_name": creative.get("name", ""),
+            }
+        except Exception as e:
+            logger.error(f"Failed to get creative video URL for {creative_id}: {e}")
+            return None
+
     def get_creative_thumbnails(self, creative_ids: List[str]) -> Dict[str, Dict[str, Any]]:
         """Batch-fetch creative thumbnail URLs for a list of creative IDs.
 
