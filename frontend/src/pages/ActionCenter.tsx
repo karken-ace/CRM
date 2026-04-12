@@ -5,6 +5,7 @@ import { useAgent } from '../contexts/AgentContext';
 import { useDateRange } from '../contexts/DateRangeContext';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { showToast } from '../components/Toast';
+import { useCreativeThumbnails } from '../hooks/useCreativeThumbnails';
 
 /* ─── Sparkline Component ────────────────────────────────────────────────── */
 
@@ -145,6 +146,9 @@ const ActionCenter: React.FC = () => {
   const [dismissedActions, setDismissedActions] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(localStorage.getItem('aces_ac_dismissed') || '[]')); } catch { return new Set(); }
   });
+
+  // Fetch creative thumbnails separately
+  const thumbnails = useCreativeThumbnails(selectedAgent?.id, campaigns);
 
   // Sync persisted state to localStorage
   useEffect(() => {
@@ -656,8 +660,8 @@ const ActionCenter: React.FC = () => {
               {topAds.map((ad, i) => (
                 <div key={ad.id} className={`flex items-center gap-3 py-[13px] ${i < topAds.length - 1 ? 'border-b border-[#E8E7E3]' : ''}`}>
                   <div className="w-9 h-9 rounded-lg bg-[#F7F7F5] border border-[#E8E7E3] overflow-hidden shrink-0">
-                    {ad.creative?.thumbnail_url || ad.creative?.image_url ? (
-                      <img src={ad.creative.thumbnail_url || ad.creative.image_url} alt="" className="w-full h-full object-cover" />
+                    {(thumbnails[ad.creative?.id] || ad.creative?.thumbnail_url || ad.creative?.image_url) ? (
+                      <img src={thumbnails[ad.creative?.id] || ad.creative?.thumbnail_url || ad.creative?.image_url} alt="" className="w-full h-full object-cover" />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-[16px]">
                         {ad.hookRate !== null ? '🎥' : '🖼'}

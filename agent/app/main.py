@@ -606,6 +606,38 @@ def get_pixel_quality_endpoint():
         return {"status": "error", "message": f"Failed to get pixel quality: {str(e)}"}
 
 
+class CreativeThumbnailsRequest(BaseModel):
+    creative_ids: List[str]
+
+
+@app.post("/meta/creatives/thumbnails")
+def get_creative_thumbnails_endpoint(request: CreativeThumbnailsRequest):
+    """Fetch thumbnail URLs for a list of creative IDs.
+
+    Called by the frontend after getting hierarchical campaign data,
+    which only includes creative {id} without thumbnail URLs.
+    """
+    try:
+        if not meta_client.test_connection():
+            return {"status": "error", "message": "Meta API connection failed"}
+
+        creative_ids = request.creative_ids
+        if not creative_ids:
+            return {"status": "success", "thumbnails": {}}
+
+        thumbnails = meta_client.get_creative_thumbnails(creative_ids)
+        # Simplify: return just id -> thumbnail_url mapping
+        simple = {}
+        for cid, data in thumbnails.items():
+            url = data.get("thumbnail_url") or data.get("image_url")
+            if url:
+                simple[cid] = url
+
+        return {"status": "success", "thumbnails": simple}
+    except Exception as e:
+        return {"status": "error", "message": f"Failed to get thumbnails: {str(e)}"}
+
+
 # ── Clone Winner: Gemini Video Analysis ──
 
 MASTER_ANALYSIS_PROMPT = """Analyze this video advertisement and return ONLY valid JSON.

@@ -2,6 +2,7 @@ import React from 'react';
 
 export interface CreativeData {
   id: string;
+  creativeId?: string;
   rank: number;
   name: string;
   campaignName: string;

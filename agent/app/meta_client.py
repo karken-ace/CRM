@@ -328,7 +328,7 @@ class MetaAPIClient:
         }
         return self._make_request(endpoint, method="POST", data=data)
     
-    def _batch_fetch_by_ids(self, ids: List[str], fields: str, batch_size: int = 50) -> Dict[str, Dict[str, Any]]:
+    def _batch_fetch_by_ids(self, ids: List[str], fields: str, batch_size: int = 50, extra_params: str = "") -> Dict[str, Dict[str, Any]]:
         """Batch-fetch multiple objects by IDs using ?ids= parameter.
 
         Ref: https://developers.facebook.com/docs/graph-api/using-graph-api/#multiid
@@ -337,6 +337,7 @@ class MetaAPIClient:
             ids: List of object IDs to fetch
             fields: Comma-separated field names
             batch_size: Max IDs per request (Meta limit is 50)
+            extra_params: Additional query params (e.g. "thumbnail_width=400&thumbnail_height=400")
 
         Returns:
             Dict mapping object_id -> field data
@@ -347,8 +348,9 @@ class MetaAPIClient:
             batch = ids[i:i + batch_size]
             ids_param = ",".join(batch)
             try:
-                # Build URL manually to avoid double-slash issue with _make_request
                 url = f"{self.base_url}/?ids={ids_param}&fields={fields}"
+                if extra_params:
+                    url = f"{url}&{extra_params}"
                 separator = "&"
                 url = f"{url}{separator}access_token={self.access_token}"
                 if self.appsecret_proof:
@@ -430,15 +432,17 @@ class MetaAPIClient:
     def get_creative_thumbnails(self, creative_ids: List[str]) -> Dict[str, Dict[str, Any]]:
         """Batch-fetch creative thumbnail URLs for a list of creative IDs.
 
-        Uses a 3-step approach:
-        1. Fetch creative objects with thumbnail_url, image_url, video_id
-        2. For video creatives missing thumbnails, fetch video picture field
-        3. Build final result with best available thumbnail for each creative
+        Uses a 5-step priority chain to get the best available thumbnail:
+        1. effective_object_story_id → full_picture (most reliable, ~720px, all ad types)
+        2. thumbnail_url with custom dimensions (quick but may be cropped/empty)
+        3. object_story_spec deep extraction (video_data, link_data, photo_data)
+        4. video_id → picture field (video-specific)
+        5. image_hash → adimages URL resolution (for hash-only creatives)
 
         Reference:
+        - https://stackoverflow.com/questions/27801279/how-do-i-retrieve-thumbnail-from-facebook-ad-api
         - https://developers.facebook.com/docs/marketing-api/reference/ad-creative/
         - https://developers.facebook.com/docs/graph-api/reference/video/thumbnails/
-        - https://stackoverflow.com/questions/27801279/how-do-i-retrieve-thumbnail-from-facebook-ad-api
 
         Args:
             creative_ids: List of creative IDs to fetch thumbnails for
@@ -446,65 +450,152 @@ class MetaAPIClient:
         Returns:
             Dict mapping creative_id -> {id, name, thumbnail_url, image_url, video_id, ...}
         """
-        # Step 1: Batch-fetch creative details
-        creative_fields = "id,name,thumbnail_url,image_url,image_hash,video_id,object_type,object_story_spec"
-        result = self._batch_fetch_by_ids(creative_ids, creative_fields)
-        logger.info(f"Creative thumbnail batch: requested {len(creative_ids)}, got {len(result)} results")
+        result: Dict[str, Dict[str, Any]] = {}
 
-        # If batch returned nothing, try individual fetches as last resort
-        if len(result) == 0 and len(creative_ids) > 0:
-            logger.warning("Batch fetch returned empty — falling back to individual creative fetches")
-            for cid in creative_ids:
+        # ── Step 1: Batch-fetch creative details (1 API call per 50 creatives) ──
+        # Use batch ?ids= for speed, then enhance with individual calls only if needed.
+        # Ref: https://stackoverflow.com/questions/27801279/how-do-i-retrieve-thumbnail-from-facebook-ad-api
+        creative_fields = (
+            "id,name,thumbnail_url,image_url,image_hash,video_id,"
+            "object_type,effective_object_story_id,object_story_spec"
+        )
+
+        # Batch fetch first (fast — 1 call for all creatives)
+        result = self._batch_fetch_by_ids(creative_ids, creative_fields, extra_params="thumbnail_width=400&thumbnail_height=400")
+        logger.info(f"Creative batch fetch: requested {len(creative_ids)}, got {len(result)}, with thumbnail_url: {sum(1 for d in result.values() if d.get('thumbnail_url'))}")
+
+        # For any creatives missing from batch, try individual fetch
+        missing = [cid for cid in creative_ids if cid not in result]
+        if missing:
+            logger.info(f"Fetching {len(missing)} missing creatives individually")
+            for cid in missing:
                 try:
-                    data = self._make_request(f"{cid}?fields={creative_fields}")
+                    data = self._make_request(f"{cid}?fields={creative_fields}&thumbnail_width=400&thumbnail_height=400")
                     if isinstance(data, dict) and data.get("id"):
                         result[cid] = data
                 except Exception as e:
                     logger.warning(f"Individual creative fetch failed for {cid}: {e}")
 
-        # Step 2: For creatives still missing thumbnail, try to extract from object_story_spec
+        # ── Step 2: Use effective_object_story_id → full_picture (MOST RELIABLE) ──
+        story_ids_map: Dict[str, str] = {}  # story_id -> creative_id
         for cid, data in result.items():
-            if not data.get("thumbnail_url") and not data.get("image_url"):
-                spec = data.get("object_story_spec", {})
-                # Video ads: object_story_spec.video_data.image_url
-                video_data = spec.get("video_data", {})
-                if video_data.get("image_url"):
-                    data["thumbnail_url"] = video_data["image_url"]
-                # Link ads: object_story_spec.link_data.image_hash or picture
-                link_data = spec.get("link_data", {})
-                if not data.get("thumbnail_url") and link_data.get("picture"):
-                    data["thumbnail_url"] = link_data["picture"]
-                if not data.get("thumbnail_url") and link_data.get("image_url"):
-                    data["thumbnail_url"] = link_data["image_url"]
-                # Photo ads: object_story_spec.photo_data.url
-                photo_data = spec.get("photo_data", {})
-                if not data.get("thumbnail_url") and photo_data.get("url"):
-                    data["thumbnail_url"] = photo_data["url"]
+            if not self._has_good_thumbnail(data):
+                story_id = data.get("effective_object_story_id")
+                if story_id:
+                    story_ids_map[story_id] = cid
 
-        # Step 3: For video creatives STILL missing thumbnail, fetch video's picture field
-        video_ids_map: Dict[str, str] = {}  # video_id -> creative_id
+        if story_ids_map:
+            logger.info(f"Fetching full_picture for {len(story_ids_map)} creatives via effective_object_story_id")
+            posts = self._batch_fetch_by_ids(list(story_ids_map.keys()), "id,full_picture")
+            for sid, pdata in posts.items():
+                if pdata.get("full_picture"):
+                    cid = story_ids_map.get(sid)
+                    if cid and cid in result:
+                        result[cid]["thumbnail_url"] = pdata["full_picture"]
+
+        # ── Step 3: Extract from object_story_spec ──
         for cid, data in result.items():
-            if not data.get("thumbnail_url") and not data.get("image_url"):
-                vid = data.get("video_id")
-                if not vid:
-                    # Also check object_story_spec for video_id
-                    vid = data.get("object_story_spec", {}).get("video_data", {}).get("video_id")
-                if vid:
-                    video_ids_map[vid] = cid
+            if self._has_good_thumbnail(data):
+                continue
+            spec = data.get("object_story_spec", {})
+            # Video ads
+            vid_data = spec.get("video_data", {})
+            if vid_data.get("image_url"):
+                data["thumbnail_url"] = vid_data["image_url"]
+                continue
+            # Link ads
+            lnk_data = spec.get("link_data", {})
+            if lnk_data.get("picture"):
+                data["thumbnail_url"] = lnk_data["picture"]
+                continue
+            if lnk_data.get("image_url"):
+                data["thumbnail_url"] = lnk_data["image_url"]
+                continue
+            # Photo ads
+            pho_data = spec.get("photo_data", {})
+            if pho_data.get("url"):
+                data["thumbnail_url"] = pho_data["url"]
+                continue
+
+        # ── Step 4: Fetch video picture for video creatives still missing ──
+        video_ids_map: Dict[str, str] = {}
+        for cid, data in result.items():
+            if self._has_good_thumbnail(data):
+                continue
+            vid = data.get("video_id")
+            if not vid:
+                vid = data.get("object_story_spec", {}).get("video_data", {}).get("video_id")
+            if vid:
+                video_ids_map[vid] = cid
 
         if video_ids_map:
-            video_data = self._batch_fetch_by_ids(list(video_ids_map.keys()), "id,picture")
-            for vid, vdata in video_data.items():
+            logger.info(f"Fetching video picture for {len(video_ids_map)} video creatives")
+            vid_results = self._batch_fetch_by_ids(list(video_ids_map.keys()), "id,picture")
+            for vid, vdata in vid_results.items():
                 if vdata.get("picture"):
                     cid = video_ids_map.get(vid)
                     if cid and cid in result:
                         result[cid]["thumbnail_url"] = vdata["picture"]
 
-        # Clean up: remove object_story_spec from result (it's large and not needed by frontend)
+        # ── Step 5: Resolve image_hash via adimages endpoint ──
+        hashes_map: Dict[str, str] = {}  # hash -> creative_id
+        for cid, data in result.items():
+            if self._has_good_thumbnail(data):
+                continue
+            img_hash = data.get("image_hash")
+            if not img_hash:
+                # Check object_story_spec for image_hash
+                spec = data.get("object_story_spec", {})
+                img_hash = (
+                    spec.get("link_data", {}).get("image_hash") or
+                    spec.get("photo_data", {}).get("image_hash") or
+                    spec.get("video_data", {}).get("image_hash")
+                )
+            if img_hash:
+                hashes_map[img_hash] = cid
+
+        if hashes_map:
+            logger.info(f"Resolving {len(hashes_map)} image hashes via adimages endpoint")
+            try:
+                hashes_json = json.dumps(list(hashes_map.keys()))
+                endpoint = f"act_{self.ad_account_id}/adimages?hashes={hashes_json}&fields=url,url_128,permalink_url,hash"
+                img_data = self._make_request(endpoint)
+                images = img_data.get("data", {})
+                # Response can be {hash: {url, ...}} or {data: [{hash, url, ...}]}
+                if isinstance(images, dict):
+                    for h, idata in images.items():
+                        if isinstance(idata, dict) and (idata.get("url") or idata.get("permalink_url")):
+                            cid = hashes_map.get(h)
+                            if cid and cid in result:
+                                result[cid]["thumbnail_url"] = idata.get("permalink_url") or idata.get("url")
+                elif isinstance(images, list):
+                    for idata in images:
+                        h = idata.get("hash")
+                        if h and h in hashes_map:
+                            cid = hashes_map[h]
+                            if cid in result:
+                                result[cid]["thumbnail_url"] = idata.get("permalink_url") or idata.get("url")
+            except Exception as e:
+                logger.warning(f"Image hash resolution failed: {e}")
+
+        # ── Cleanup ──
+        thumb_count = sum(1 for d in result.values() if self._has_good_thumbnail(d))
+        logger.info(f"Thumbnail results: {thumb_count}/{len(result)} creatives have thumbnails")
         for cid in result:
             result[cid].pop("object_story_spec", None)
+            result[cid].pop("effective_object_story_id", None)
 
         return result
+
+    def _has_good_thumbnail(self, data: Dict[str, Any]) -> bool:
+        """Check if creative data has a usable thumbnail URL."""
+        url = data.get("thumbnail_url") or data.get("image_url")
+        if not url or not isinstance(url, str):
+            return False
+        # Reject tiny default thumbnails (64x64)
+        if "64x64" in url or len(url) < 20:
+            return False
+        return True
 
     def get_campaigns_detailed(self, limit: int = 25, date_preset: str = "last_30d") -> List[Dict[str, Any]]:
         """Get campaigns with detailed ad sets and ads using nested field requests
@@ -670,16 +761,28 @@ class MetaAPIClient:
                 if creative_ids:
                     thumbnails = self.get_creative_thumbnails(list(creative_ids))
                     merged_count = 0
+                    thumb_count = 0
                     for campaign in campaigns:
                         for ad_set in campaign.get("ad_sets", []):
                             for ad in ad_set.get("ads", []):
                                 cid = ad.get("creative", {}).get("id")
                                 if cid and cid in thumbnails:
-                                    ad["creative"] = {**ad.get("creative", {}), **thumbnails[cid]}
+                                    thumb_data = thumbnails[cid]
+                                    ad["creative"] = {**ad.get("creative", {}), **thumb_data}
                                     merged_count += 1
-                    logger.info(f"Merged thumbnails into {merged_count}/{len(creative_ids)} ads (has thumbnail_url: {sum(1 for t in thumbnails.values() if t.get('thumbnail_url'))})")
+                                    if thumb_data.get("thumbnail_url"):
+                                        thumb_count += 1
+                    logger.info(f"Merged thumbnails into {merged_count}/{len(creative_ids)} ads ({thumb_count} have thumbnail_url)")
+                    if thumb_count == 0 and merged_count > 0:
+                        logger.warning("All creative merges completed but NONE have thumbnail_url — check API permissions")
+                        # Log first creative's data for debugging
+                        first_cid = list(thumbnails.keys())[0] if thumbnails else None
+                        if first_cid:
+                            logger.warning(f"Sample creative {first_cid}: {list(thumbnails[first_cid].keys())}")
             except Exception as e:
-                logger.warning(f"Failed to fetch creative thumbnails: {e}")
+                logger.error(f"Failed to fetch creative thumbnails: {e}")
+                import traceback
+                logger.error(traceback.format_exc())
 
             return campaigns
             

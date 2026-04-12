@@ -19,7 +19,8 @@ async function getAgentMetaData(agentId: string, endpoint: string): Promise<any>
 
   try {
     const agentUrl = `${config.agent.baseUrl}/meta/${endpoint}`;
-    const response = await axios.get(agentUrl, { timeout: 10000 });
+    // 60s timeout — hierarchical campaigns + thumbnail fetching can take 30+ seconds
+    const response = await axios.get(agentUrl, { timeout: 60000 });
     return response.data;
   } catch (error: any) {
     if (error.code === 'ECONNABORTED') {
@@ -449,6 +450,23 @@ router.get('/pixel-quality', authenticate, requireRoles('USER', 'ADMIN'), async 
     if (!agent_id || typeof agent_id !== 'string') return res.status(400).json({ detail: 'agent_id is required' });
     const data = await getAgentMetaData(agent_id, 'pixel-quality');
     res.json(data);
+  } catch (error: any) { breakdownErrorHandler(error, res); }
+});
+
+// Creative thumbnails (POST because it sends a list of IDs)
+router.post('/creatives/thumbnails', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRequest, res: Response) => {
+  try {
+    const { agent_id, creative_ids } = req.body;
+    if (!agent_id || typeof agent_id !== 'string') return res.status(400).json({ detail: 'agent_id is required' });
+    if (!creative_ids || !Array.isArray(creative_ids)) return res.status(400).json({ detail: 'creative_ids array is required' });
+
+    const agent = await Agent.findOne({ id: agent_id });
+    if (!agent) return res.status(404).json({ detail: 'Agent not found' });
+    if (agent.status !== 'ONLINE') return res.status(503).json({ detail: 'Agent is offline' });
+
+    const agentUrl = `${config.agent.baseUrl}/meta/creatives/thumbnails`;
+    const response = await axios.post(agentUrl, { creative_ids }, { timeout: 60000 });
+    res.json(response.data);
   } catch (error: any) { breakdownErrorHandler(error, res); }
 });
 

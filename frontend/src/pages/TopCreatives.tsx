@@ -6,6 +6,7 @@ import CreativeCard, { CreativeData } from '../components/CreativeCard';
 import CreativeAnalysisPanel from '../components/CreativeAnalysisPanel';
 import CloneWinnerPanel from '../components/CloneWinnerPanel';
 import { showToast } from '../components/Toast';
+import { useCreativeThumbnails } from '../hooks/useCreativeThumbnails';
 
 /* ─── Helpers ────────────────────────────────────────────────────────────── */
 
@@ -75,6 +76,7 @@ const TopCreatives: React.FC = () => {
   const { datePreset } = useDateRange();
 
   const [allCreatives, setAllCreatives] = useState<CreativeData[]>([]);
+  const [rawCampaigns, setRawCampaigns] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState('all');
@@ -85,6 +87,9 @@ const TopCreatives: React.FC = () => {
   const [cloneCreative, setCloneCreative] = useState<CreativeData | null>(null);
   const [clonePanelOpen, setClonePanelOpen] = useState(false);
 
+  // Fetch thumbnails separately (hierarchical API doesn't include them)
+  const thumbnails = useCreativeThumbnails(selectedAgent?.id, rawCampaigns);
+
   // Fetch and process data
   useEffect(() => {
     if (!selectedAgent) { setLoading(false); return; }
@@ -94,6 +99,7 @@ const TopCreatives: React.FC = () => {
         const res = await apiService.getHierarchicalCampaigns(selectedAgent.id, datePreset);
         const raw = res.data;
         const campaigns = raw?.data?.campaigns || raw?.campaigns || [];
+        setRawCampaigns(campaigns);
 
         const ads: CreativeData[] = [];
         const purchaseTypes = ['purchase', 'omni_purchase', 'offsite_conversion.fb_pixel_purchase'];
@@ -151,6 +157,7 @@ const TopCreatives: React.FC = () => {
                 frequency: freq,
                 impressions: hasOwnMetrics ? impressions : Math.round(impressions / adCount),
                 createdTime: ad.created_time,
+                creativeId: ad.creative?.id,
                 thumbnailUrl: ad.creative?.thumbnail_url || ad.creative?.image_url || undefined,
                 trend,
               });
@@ -197,7 +204,11 @@ const TopCreatives: React.FC = () => {
 
   // Filter, search, sort
   const filteredCreatives = useMemo(() => {
-    let result = [...allCreatives];
+    let result = allCreatives.map(c => ({
+      ...c,
+      // Merge thumbnail from separate API call
+      thumbnailUrl: c.thumbnailUrl || (c.creativeId ? thumbnails[c.creativeId] : undefined),
+    }));
 
     // Filter
     if (activeFilter !== 'all') {
@@ -224,7 +235,7 @@ const TopCreatives: React.FC = () => {
     });
 
     return result;
-  }, [allCreatives, activeFilter, searchQuery, sortField]);
+  }, [allCreatives, activeFilter, searchQuery, sortField, thumbnails]);
 
   const winner = allCreatives[0]; // #1 by ROAS
 

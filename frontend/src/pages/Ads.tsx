@@ -3,6 +3,7 @@ import { apiService } from '../services/api';
 import { MetaCampaign } from '../types';
 import { useAgent } from '../contexts/AgentContext';
 import { useDateRange } from '../contexts/DateRangeContext';
+import { useCreativeThumbnails } from '../hooks/useCreativeThumbnails';
 
 /* ─── Helpers ────────────────────────────────────────────────────────────── */
 
@@ -57,6 +58,9 @@ const Ads: React.FC = () => {
       .catch(() => {})
       .finally(() => setLoading(false));
   }, [selectedAgent, datePreset]);
+
+  // Fetch creative thumbnails separately (hierarchical API doesn't include them)
+  const thumbnails = useCreativeThumbnails(selectedAgent?.id, campaigns);
 
   // Flatten all ads — attach ad set metrics since Meta doesn't return per-ad metrics in nested calls
   const allAds = campaigns.flatMap(c =>
@@ -134,8 +138,8 @@ const Ads: React.FC = () => {
                     <td className="px-5 py-[14px]">
                       <div className="flex items-center gap-3">
                         <div className="w-9 h-9 rounded-lg bg-[#F7F7F5] border border-[#E8E7E3] overflow-hidden shrink-0">
-                          {ad.creative?.thumbnail_url || ad.creative?.image_url ? (
-                            <img src={ad.creative.thumbnail_url || ad.creative.image_url} alt="" className="w-full h-full object-cover" />
+                          {(thumbnails[ad.creative?.id] || ad.creative?.thumbnail_url || ad.creative?.image_url) ? (
+                            <img src={thumbnails[ad.creative?.id] || ad.creative?.thumbnail_url || ad.creative?.image_url} alt="" className="w-full h-full object-cover" />
                           ) : (
                             <div className="w-full h-full flex items-center justify-center text-[10px] font-bold text-[#AEADA8]">AD</div>
                           )}

@@ -204,6 +204,13 @@ class ApiService {
     return this.api.get(`/meta/pixel-quality?agent_id=${agentId}`);
   }
 
+  async getCreativeThumbnails(agentId: string, creativeIds: string[]): Promise<{ data: any }> {
+    return this.api.post('/meta/creatives/thumbnails', {
+      agent_id: agentId,
+      creative_ids: creativeIds,
+    });
+  }
+
   // Ad Set Rules endpoints
   async getAdSetRules(agentId?: string, campaignId?: string): Promise<{ data: AdSetRule[] }> {
     const params: any = {};
