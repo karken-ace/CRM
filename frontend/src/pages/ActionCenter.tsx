@@ -128,12 +128,31 @@ const ActionCenter: React.FC = () => {
   const [dailyData, setDailyData] = useState<any[]>([]);
   const [ageGenderData, setAgeGenderData] = useState<any[]>([]);
   const [pixelData, setPixelData] = useState<any>(null);
-  const [selectedCampaignId, setSelectedCampaignId] = useState<string>('all');
+  // Persist UI state across page refreshes
+  const [selectedCampaignId, setSelectedCampaignIdState] = useState<string>(() => {
+    try { return localStorage.getItem('aces_ac_campaign') || 'all'; } catch { return 'all'; }
+  });
+  const setSelectedCampaignId = (id: string) => {
+    setSelectedCampaignIdState(id);
+    try { localStorage.setItem('aces_ac_campaign', id); } catch {}
+  };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [expandedAction, setExpandedAction] = useState<string | null>(null);
-  const [confirmedActions, setConfirmedActions] = useState<Record<string, string>>({});
-  const [dismissedActions, setDismissedActions] = useState<Set<string>>(new Set());
+  const [confirmedActions, setConfirmedActions] = useState<Record<string, string>>(() => {
+    try { return JSON.parse(localStorage.getItem('aces_ac_confirmed') || '{}'); } catch { return {}; }
+  });
+  const [dismissedActions, setDismissedActions] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem('aces_ac_dismissed') || '[]')); } catch { return new Set(); }
+  });
+
+  // Sync persisted state to localStorage
+  useEffect(() => {
+    try { localStorage.setItem('aces_ac_confirmed', JSON.stringify(confirmedActions)); } catch {}
+  }, [confirmedActions]);
+  useEffect(() => {
+    try { localStorage.setItem('aces_ac_dismissed', JSON.stringify([...dismissedActions])); } catch {}
+  }, [dismissedActions]);
 
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<{
@@ -600,17 +619,20 @@ const ActionCenter: React.FC = () => {
           <div className="flex items-center justify-between mb-4">
             <div className="text-[14px] font-bold">Customer journey this period</div>
           </div>
-          <div className="flex items-end gap-0 h-[120px] mb-4">
+          <div className="flex items-end gap-0 mb-4">
             {funnelSteps.map((step, i) => {
-              const barHeight = step.value > 0 ? Math.max(8, (step.value / maxFunnelValue) * 70) : 4;
+              // Use log scale so extreme differences (449K vs 32) don't make small bars invisible
+              const logVal = step.value > 0 ? Math.log10(step.value + 1) : 0;
+              const logMax = Math.log10(maxFunnelValue + 1);
+              const barHeight = logMax > 0 ? Math.max(6, (logVal / logMax) * 60) : 4;
               return (
                 <div key={i} className="flex-1 flex flex-col items-center px-1">
-                  <div className="w-full flex items-end justify-center h-[70px]">
-                    <div className="w-[70%] rounded-t-[5px]" style={{ height: barHeight, background: step.color }} />
+                  <div className="w-full flex items-end justify-center" style={{ height: 60 }}>
+                    <div className="w-[65%] rounded-t-[4px]" style={{ height: barHeight, background: step.color }} />
                   </div>
-                  <div className="text-[10px] text-[#AEADA8] text-center mt-2 font-medium uppercase tracking-[0.06em] leading-[1.3] whitespace-pre-line">{step.label}</div>
-                  <div className="font-display text-[14px] font-bold text-center mt-1">{step.value > 0 ? formatNum(step.value) : '—'}</div>
-                  <div className="text-[11px] text-center mt-[2px] font-semibold" style={{ color: step.dropColor }}>
+                  <div className="text-[10px] text-[#AEADA8] text-center mt-[6px] font-medium uppercase tracking-[0.06em] leading-[1.3] whitespace-pre-line">{step.label}</div>
+                  <div className="font-display text-[13px] font-bold text-center mt-[3px]">{step.value > 0 ? formatNum(step.value) : '—'}</div>
+                  <div className="text-[11px] text-center mt-[1px] font-semibold" style={{ color: step.dropColor }}>
                     {step.drop !== null ? `${step.drop.toFixed(1)}%` : '—'}
                   </div>
                 </div>
