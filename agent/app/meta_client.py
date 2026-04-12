@@ -449,6 +449,18 @@ class MetaAPIClient:
         # Step 1: Batch-fetch creative details
         creative_fields = "id,name,thumbnail_url,image_url,image_hash,video_id,object_type,object_story_spec"
         result = self._batch_fetch_by_ids(creative_ids, creative_fields)
+        logger.info(f"Creative thumbnail batch: requested {len(creative_ids)}, got {len(result)} results")
+
+        # If batch returned nothing, try individual fetches as last resort
+        if len(result) == 0 and len(creative_ids) > 0:
+            logger.warning("Batch fetch returned empty — falling back to individual creative fetches")
+            for cid in creative_ids:
+                try:
+                    data = self._make_request(f"{cid}?fields={creative_fields}")
+                    if isinstance(data, dict) and data.get("id"):
+                        result[cid] = data
+                except Exception as e:
+                    logger.warning(f"Individual creative fetch failed for {cid}: {e}")
 
         # Step 2: For creatives still missing thumbnail, try to extract from object_story_spec
         for cid, data in result.items():
@@ -653,15 +665,19 @@ class MetaAPIClient:
                             if cid:
                                 creative_ids.add(cid)
 
+                logger.info(f"Found {len(creative_ids)} unique creative IDs to fetch thumbnails for")
+
                 if creative_ids:
                     thumbnails = self.get_creative_thumbnails(list(creative_ids))
-                    # Merge thumbnails back into ad creative objects
+                    merged_count = 0
                     for campaign in campaigns:
                         for ad_set in campaign.get("ad_sets", []):
                             for ad in ad_set.get("ads", []):
                                 cid = ad.get("creative", {}).get("id")
                                 if cid and cid in thumbnails:
                                     ad["creative"] = {**ad.get("creative", {}), **thumbnails[cid]}
+                                    merged_count += 1
+                    logger.info(f"Merged thumbnails into {merged_count}/{len(creative_ids)} ads (has thumbnail_url: {sum(1 for t in thumbnails.values() if t.get('thumbnail_url'))})")
             except Exception as e:
                 logger.warning(f"Failed to fetch creative thumbnails: {e}")
 

@@ -320,7 +320,9 @@ class ApiService {
     adId: string,
     creativeId: string,
     performance: { roas: number; hook_rate: number; hold_rate: number; top_audience?: string },
-    dateRange?: string
+    dateRange?: string,
+    adName?: string,
+    demoVideoPath?: string
   ): Promise<{ data: any }> {
     return this.api.post('/api/clone-winner', {
       agent_id: agentId,
@@ -328,6 +330,8 @@ class ApiService {
       creative_id: creativeId,
       performance,
       date_range: dateRange || 'last_30d',
+      ad_name: adName,
+      demo_video_path: demoVideoPath,
     });
   }
 

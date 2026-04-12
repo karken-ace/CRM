@@ -10,6 +10,7 @@ interface CloneWinnerPanelProps {
   creativeId?: string;
   adName?: string;
   thumbnailUrl?: string;
+  demoVideoPath?: string;
   performance?: {
     roas: number;
     hook_rate: number;
@@ -19,7 +20,7 @@ interface CloneWinnerPanelProps {
 }
 
 const CloneWinnerPanel: React.FC<CloneWinnerPanelProps> = ({
-  isOpen, onClose, agentId, adId, creativeId, adName, thumbnailUrl, performance,
+  isOpen, onClose, agentId, adId, creativeId, adName, thumbnailUrl, demoVideoPath, performance,
 }) => {
   const [loading, setLoading] = useState(true);
   const [loadingStep, setLoadingStep] = useState<'video' | 'concepts'>('video');
@@ -56,6 +57,9 @@ const CloneWinnerPanel: React.FC<CloneWinnerPanelProps> = ({
           adId,
           creativeId,
           performance || { roas: 0, hook_rate: 0, hold_rate: 0 },
+          undefined,
+          adName,
+          demoVideoPath,
         );
 
         clearTimeout(stepTimer);

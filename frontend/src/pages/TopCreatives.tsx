@@ -296,6 +296,30 @@ const TopCreatives: React.FC = () => {
         </div>
       )}
 
+      {/* Demo Clone Winner Banner */}
+      <div className="rounded-[14px] p-[16px_20px] mb-4 flex items-center gap-4 border border-[#DDD6FE]" style={{ background: 'linear-gradient(135deg, #F5F3FF, #EFF6FF)' }}>
+        <div className="text-[24px] shrink-0">🎬</div>
+        <div className="flex-1 min-w-0">
+          <div className="text-[13px] font-bold text-[#7C3AED]">Try Clone Winner with a demo video</div>
+          <div className="text-[12px] text-[#6B6A66] mt-[2px]">See how AI analyzes a video ad and generates 5 new creative concepts</div>
+        </div>
+        <button
+          onClick={() => {
+            setCloneCreative({
+              id: 'demo_local', rank: 0, name: 'Demo Video Ad', campaignName: 'Demo Campaign',
+              adSetName: 'Demo Ad Set', format: 'Video', status: 'top', roas: 3.2, hookRate: 48,
+              ctr: 2.8, spend: 1200, purchases: 38, frequency: 1.8, impressions: 85000,
+              thumbnailUrl: undefined, trend: 'up',
+            } as any);
+            setClonePanelOpen(true);
+          }}
+          className="flex items-center gap-2 py-[9px] px-4 rounded-[10px] text-white text-[13px] font-bold cursor-pointer border-none shrink-0 whitespace-nowrap transition-all hover:-translate-y-[1px]"
+          style={{ background: 'linear-gradient(135deg, #7C3AED, #6D28D9)', boxShadow: '0 4px 12px rgba(124,58,237,0.3)' }}
+        >
+          ✦ Try Demo
+        </button>
+      </div>
+
       {/* Toolbar */}
       <div className="flex items-center gap-[10px] mb-5 flex-wrap">
         {/* Search */}
@@ -388,6 +412,7 @@ const TopCreatives: React.FC = () => {
         creativeId={cloneCreative?.id}
         adName={cloneCreative?.name}
         thumbnailUrl={cloneCreative?.thumbnailUrl}
+        demoVideoPath={cloneCreative?.id === 'demo_local' ? 'demo_ad.mp4' : undefined}
         performance={cloneCreative ? {
           roas: cloneCreative.roas,
           hook_rate: cloneCreative.hookRate || 0,

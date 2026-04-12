@@ -496,9 +496,9 @@ const ActionCenter: React.FC = () => {
 
       {/* ── Section 1: Your Numbers ───────────────────────────── */}
       <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-3">Your Numbers</div>
-      <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-[2fr_1fr_1fr_1fr_1fr] gap-[10px] mb-[10px]">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-[10px] mb-[10px] overflow-hidden">
         {/* Hero: True Profit */}
-        <div className="bg-[#111110] text-white rounded-[14px] border border-[#111110] p-5 hover:shadow-lg transition-shadow">
+        <div className="sm:col-span-2 lg:col-span-1 bg-[#111110] text-white rounded-[14px] border border-[#111110] p-5 hover:shadow-lg transition-shadow">
           <div className="text-[12px] font-medium text-white/[0.55] mb-[10px]">True Profit this period</div>
           <div className="font-display text-[38px] font-bold leading-none tracking-[-0.02em]">
             {trueProfit !== 0 ? `$${trueProfit.toLocaleString(undefined, { maximumFractionDigits: 0 })}` : '—'}
@@ -577,7 +577,7 @@ const ActionCenter: React.FC = () => {
 
       {/* ── Section 2: Account Status ─────────────────────────── */}
       <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-3 mt-8">Account Status</div>
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2 mb-[10px]">
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 mb-[10px]">
         {healthCards.map((card, i) => (
           <div key={i} className="bg-white border border-[#E8E7E3] rounded-xl p-[14px] flex items-center gap-3">
             <span className="text-[18px] shrink-0">{card.icon}</span>

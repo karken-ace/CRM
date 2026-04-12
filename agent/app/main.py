@@ -762,6 +762,89 @@ def clone_analyze_creative(request: CloneAnalyzeRequest):
         return {"status": "error", "message": f"Clone analyze failed: {str(e)}"}
 
 
+class LocalVideoAnalyzeRequest(BaseModel):
+    video_path: str
+    creative_name: Optional[str] = "Demo Ad"
+
+
+@app.post("/meta/creatives/clone-analyze-local")
+def clone_analyze_local_video(request: LocalVideoAnalyzeRequest):
+    """Analyze a LOCAL video file using Gemini 2.5 Flash.
+
+    For demo/testing: place any MP4 file in the agent directory and pass
+    its path to this endpoint. Example: {"video_path": "demo_ad.mp4"}
+
+    Usage:
+      1. Place a video file in the agent/ directory (e.g. demo_ad.mp4)
+      2. Call: POST /meta/creatives/clone-analyze-local
+         Body: {"video_path": "demo_ad.mp4", "creative_name": "My Demo Ad"}
+    """
+    video_path = request.video_path
+
+    # Resolve relative paths from agent directory
+    if not os.path.isabs(video_path):
+        video_path = os.path.join(str(Path(__file__).parent.parent), video_path)
+
+    if not os.path.exists(video_path):
+        return {"status": "error", "message": f"Video file not found: {video_path}. Place an MP4 file in the agent/ directory."}
+
+    file_size = os.path.getsize(video_path)
+    if file_size > 200 * 1024 * 1024:
+        return {"status": "error", "message": "Video is too large (>200MB)."}
+
+    try:
+        import google.generativeai as genai
+
+        gemini_key = os.environ.get("GEMINI_API_KEY") or config.get("gemini_api", {}).get("api_key", "")
+        if not gemini_key:
+            return {"status": "error", "message": "GEMINI_API_KEY not configured. Set it as an environment variable."}
+
+        genai.configure(api_key=gemini_key)
+        video_file = genai.upload_file(video_path, mime_type="video/mp4")
+
+        max_wait = 120
+        waited = 0
+        while video_file.state.name == "PROCESSING" and waited < max_wait:
+            time.sleep(3)
+            waited += 3
+            video_file = genai.get_file(video_file.name)
+
+        if video_file.state.name == "FAILED":
+            return {"status": "error", "message": "Gemini failed to process the video"}
+
+        model = genai.GenerativeModel("gemini-2.5-flash")
+        response = model.generate_content([video_file, MASTER_ANALYSIS_PROMPT])
+
+        response_text = response.text.strip()
+        if response_text.startswith("```"):
+            response_text = response_text.split("\n", 1)[1] if "\n" in response_text else response_text[3:]
+        if response_text.endswith("```"):
+            response_text = response_text[:-3]
+        response_text = response_text.strip()
+
+        analysis = json.loads(response_text)
+
+        try:
+            genai.delete_file(video_file.name)
+        except Exception:
+            pass
+
+        return {
+            "status": "success",
+            "creative_id": "local_demo",
+            "video_id": "local",
+            "creative_name": request.creative_name,
+            "analysis": analysis,
+        }
+
+    except ImportError:
+        return {"status": "error", "message": "google-generativeai not installed. Run: pip install google-generativeai"}
+    except json.JSONDecodeError as e:
+        return {"status": "error", "message": f"Gemini returned invalid JSON: {str(e)}"}
+    except Exception as e:
+        return {"status": "error", "message": f"Gemini analysis failed: {str(e)}"}
+
+
 class AdSetStatusUpdate(BaseModel):
     status: str
 
