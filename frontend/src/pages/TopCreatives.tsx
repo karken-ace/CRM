@@ -7,6 +7,7 @@ import CreativeAnalysisPanel from '../components/CreativeAnalysisPanel';
 import CloneWinnerPanel from '../components/CloneWinnerPanel';
 import { showToast } from '../components/Toast';
 import { useCreativeThumbnails } from '../hooks/useCreativeThumbnails';
+import { useAdPreviews } from '../hooks/useAdPreviews';
 
 /* ─── Helpers ────────────────────────────────────────────────────────────── */
 
@@ -90,6 +91,12 @@ const TopCreatives: React.FC = () => {
   // Fetch thumbnails separately (hierarchical API doesn't include them)
   const thumbnails = useCreativeThumbnails(selectedAgent?.id, rawCampaigns);
 
+  // Collect ad IDs for interactive iframe previews (top 8 by spend to limit API calls)
+  const topAdIds = useMemo(() => {
+    return allCreatives.slice(0, 8).map(c => c.id).filter(Boolean);
+  }, [allCreatives]);
+  const adPreviews = useAdPreviews(selectedAgent?.id, topAdIds);
+
   // Fetch and process data
   useEffect(() => {
     if (!selectedAgent) { setLoading(false); return; }
@@ -127,8 +134,9 @@ const TopCreatives: React.FC = () => {
               const freq = parseFloat(m.frequency || '0');
               const purchases = getActionValue(m.actions, purchaseTypes);
 
-              const video3s = getVideoMetricValue(m.video_3_sec_watched_actions)
-                || getVideoMetricValue(m.video_thruplay_watched_actions)
+              // Hook rate = 3-second video views / impressions
+              // Meta's "video_view" action = a 3+ second view
+              const video3s = getActionValue(m.actions, ['video_view'])
                 || getVideoMetricValue(m.video_30_sec_watched_actions);
               const hookRate = impressions > 0 && video3s > 0 ? (video3s / impressions) * 100 : null;
 
@@ -204,11 +212,19 @@ const TopCreatives: React.FC = () => {
 
   // Filter, search, sort
   const filteredCreatives = useMemo(() => {
-    let result = allCreatives.map(c => ({
-      ...c,
-      // Merge thumbnail from separate API call
-      thumbnailUrl: c.thumbnailUrl || (c.creativeId ? thumbnails[c.creativeId] : undefined),
-    }));
+    let result = allCreatives.map(c => {
+      // Merge thumbnail + format info from separate creative API call
+      const info = c.creativeId ? thumbnails[c.creativeId] : undefined;
+      const mergedUrl = c.thumbnailUrl || info?.thumbnail_url;
+      // Detect video from Meta's AdCreative fields (more reliable than name-based guessing)
+      const isVideo = !!info?.video_id || info?.object_type === 'VIDEO';
+      let format = c.format;
+      if (info) {
+        if (isVideo) format = 'Video';
+        else if (info.object_type === 'PHOTO') format = 'Image';
+      }
+      return { ...c, thumbnailUrl: mergedUrl, format };
+    });
 
     // Filter
     if (activeFilter !== 'all') {
@@ -389,7 +405,7 @@ const TopCreatives: React.FC = () => {
         <div className={`grid gap-4 ${viewMode === 'grid' ? 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4' : 'grid-cols-1 md:grid-cols-2'}`}>
           {filteredCreatives.map((creative, idx) => (
             <div key={creative.id} style={{ animationDelay: `${idx * 0.05}s` }}>
-              <CreativeCard creative={creative} onAnalyze={handleAnalyze} onAction={handleAction} />
+              <CreativeCard creative={creative} onAnalyze={handleAnalyze} onAction={handleAction} previewSrc={adPreviews[creative.id]} />
             </div>
           ))}
         </div>

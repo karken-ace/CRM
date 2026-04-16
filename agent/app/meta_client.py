@@ -212,28 +212,28 @@ class MetaAPIClient:
         response = self._make_request(f"{endpoint}?{'&'.join([f'{k}={v}' for k, v in params.items()])}")
         return response.get("data", [{}])[0] if response.get("data") else {}
     
-    def get_ad_sets(self, campaign_id: str, limit: int = 25, date_preset: str = "last_30d") -> List[Dict[str, Any]]:
-        """Get ad sets for a specific campaign with performance metrics
+    def get_ad_sets(self, campaign_id: str, limit: int = 500, date_preset: str = "last_30d") -> List[Dict[str, Any]]:
+        """Get ad sets for a specific campaign with performance metrics.
+
+        Uses the two-step pattern per Meta best practices:
+        1. Fetch ad set structure (no insights)
+        2. Fetch insights directly at adset level for this campaign
+        3. Join by adset_id
 
         Args:
             campaign_id: The campaign ID to fetch ad sets for
-            limit: Maximum number of ad sets to return
+            limit: Maximum number of ad sets to return per page
             date_preset: Date range for insights (e.g., 'last_30d', 'last_7d')
 
         Returns:
-            List of ad sets with their performance metrics
+            List of ad sets with their performance_metrics populated
         """
-        # Build the endpoint URL with access_token as query parameter (required by Meta API)
+        # Step 1: Fetch ad set structure (no insights)
         url = f"{self.base_url}/{campaign_id}/adsets"
-
-        # Include insights fields for performance metrics
         fields = (
             "id,name,status,effective_status,daily_budget,lifetime_budget,"
-            "optimization_goal,created_time,updated_time,targeting,bid_strategy,pacing_type,"
-            "insights.date_preset({date_preset}){{spend,impressions,clicks,ctr,cpc,cpm,reach,frequency,"
-            "actions,action_values,cost_per_action_type}}"
-        ).format(date_preset=date_preset)
-
+            "optimization_goal,created_time,updated_time,targeting,bid_strategy,pacing_type"
+        )
         params = {
             "access_token": self.access_token,
             "limit": limit,
@@ -248,21 +248,8 @@ class MetaAPIClient:
             data = response.json()
             ad_sets = data.get("data", [])
 
-            # Normalize insights structure for each ad set
             for ad_set in ad_sets:
-                if "insights" in ad_set:
-                    insights_data = ad_set["insights"]
-                    if isinstance(insights_data, dict) and "data" in insights_data:
-                        insights_list = insights_data["data"]
-                    elif isinstance(insights_data, list):
-                        insights_list = insights_data
-                    else:
-                        insights_list = []
-
-                    ad_set["performance_metrics"] = insights_list[0] if insights_list else {}
-                    del ad_set["insights"]
-                else:
-                    ad_set["performance_metrics"] = {}
+                ad_set["performance_metrics"] = {}
 
             # Handle pagination
             while "paging" in data and "next" in data["paging"]:
@@ -272,26 +259,36 @@ class MetaAPIClient:
                     response.raise_for_status()
                     data = response.json()
 
-                    # Normalize insights for paginated results
                     for ad_set in data.get("data", []):
-                        if "insights" in ad_set:
-                            insights_data = ad_set["insights"]
-                            if isinstance(insights_data, dict) and "data" in insights_data:
-                                insights_list = insights_data["data"]
-                            elif isinstance(insights_data, list):
-                                insights_list = insights_data
-                            else:
-                                insights_list = []
-
-                            ad_set["performance_metrics"] = insights_list[0] if insights_list else {}
-                            del ad_set["insights"]
-                        else:
-                            ad_set["performance_metrics"] = {}
+                        ad_set["performance_metrics"] = {}
 
                     ad_sets.extend(data.get("data", []))
                 except Exception as e:
                     logger.warning(f"Failed to fetch next page of ad sets: {e}")
                     break
+
+            # Step 2: Fetch adset-level insights for this campaign and join
+            try:
+                insights_fields = (
+                    "spend,impressions,clicks,ctr,cpc,cpm,reach,frequency,"
+                    "actions,action_values,cost_per_action_type,"
+                    "video_30_sec_watched_actions,video_p25_watched_actions,video_p50_watched_actions,"
+                    "video_p75_watched_actions,video_p95_watched_actions,"
+                    "inline_link_clicks,outbound_clicks,landing_page_views,adset_id"
+                )
+                insights_endpoint = (
+                    f"{campaign_id}/insights"
+                    f"?level=adset&date_preset={date_preset}&limit=500&fields={insights_fields}"
+                )
+                insights_rows = self._fetch_paginated(insights_endpoint)
+                insights_map = {r.get("adset_id"): r for r in insights_rows if r.get("adset_id")}
+
+                for ad_set in ad_sets:
+                    if ad_set["id"] in insights_map:
+                        ad_set["performance_metrics"] = insights_map[ad_set["id"]]
+                logger.info(f"Joined {len(insights_map)} insights rows into {len(ad_sets)} ad sets for campaign {campaign_id}")
+            except Exception as e:
+                logger.warning(f"Failed to fetch ad set insights: {e}")
 
             return ad_sets
 
@@ -597,156 +594,140 @@ class MetaAPIClient:
             return False
         return True
 
-    def get_campaigns_detailed(self, limit: int = 25, date_preset: str = "last_30d") -> List[Dict[str, Any]]:
-        """Get campaigns with detailed ad sets and ads using nested field requests
-        
-        Uses Meta API's nested field syntax to fetch campaigns, ad sets, and ads
-        in a single API call to avoid rate limits.
-        Includes insights (spend, impressions, clicks, etc.) using nested insights fields.
-        
-        Enhanced with additional metrics for optimization modules:
-        - Video metrics (video_3_sec_watched_actions, video_thruplay_watched_actions)
-        - Landing page metrics (landing_page_views, outbound_clicks)
-        - Conversion actions
-        - Action values for ROAS calculation
-        
-        Reference: 
-        - https://stackoverflow.com/questions/68576154/facebook-developer-apis-trying-to-fetch-all-the-campaigns-adsets-and-ads
-        - https://stackoverflow.com/questions/60916171/how-can-i-get-the-amount-spent-faceook-marketing-api
-        - https://developers.facebook.com/docs/marketing-api/reference/ads-insights/
+    def _fetch_paginated(self, endpoint: str, max_pages: int = 20) -> List[Dict[str, Any]]:
+        """Fetch a paginated endpoint, following all `paging.next` cursors.
+
+        Uses cursor-based pagination (after=...) instead of full next_url to avoid
+        duplicate access_token from _make_request.
         """
-        endpoint = f"act_{self.ad_account_id}/campaigns"
-        
-        # Use nested fields to get campaigns with their ad sets and ads in a single call
-        # Enhanced field list for optimization modules
-        # Added: video metrics, landing page metrics, action_values for ROAS
-        # Enhanced field list with video_3_sec_watched_actions and video_thruplay_watched_actions
-        # for hook rate and hold rate calculations
+        results: List[Dict[str, Any]] = []
+        try:
+            response = self._make_request(endpoint)
+            results.extend(response.get("data", []))
+
+            pages_fetched = 1
+            separator = "&" if "?" in endpoint else "?"
+
+            while pages_fetched < max_pages:
+                paging = response.get("paging") if isinstance(response.get("paging"), dict) else None
+                if not paging:
+                    break
+                after = paging.get("cursors", {}).get("after") if isinstance(paging.get("cursors"), dict) else None
+                if not after:
+                    break
+                next_endpoint = f"{endpoint}{separator}after={after}"
+                response = self._make_request(next_endpoint)
+                page_data = response.get("data", [])
+                if not page_data:
+                    break
+                results.extend(page_data)
+                pages_fetched += 1
+        except Exception as e:
+            logger.warning(f"Paginated fetch failed for {endpoint}: {e}")
+        return results
+
+    def _fetch_insights_by_level(self, level: str, date_preset: str) -> Dict[str, Dict[str, Any]]:
+        """Fetch insights at a specific level (campaign/adset/ad) and return
+        a dict keyed by the object ID for easy joining.
+
+        Ref: https://developers.facebook.com/docs/marketing-api/insights/best-practices/
+        """
+        # Valid video metrics per Meta v22 docs — hook rate uses 'video_view' from actions array
         insight_fields = (
             "spend,impressions,clicks,ctr,cpc,cpm,reach,frequency,"
             "actions,action_values,cost_per_action_type,"
-            "video_3_sec_watched_actions,video_thruplay_watched_actions,"
             "video_30_sec_watched_actions,video_p25_watched_actions,video_p50_watched_actions,"
-            "video_p75_watched_actions,video_p100_watched_actions,"
-            "inline_link_clicks,outbound_clicks,landing_page_views"
+            "video_p75_watched_actions,video_p95_watched_actions,"
+            "inline_link_clicks,outbound_clicks,landing_page_views,"
+            "campaign_id,adset_id,ad_id"
         )
-        # Use .date_preset() modifier on nested insights fields so Meta knows which date range
-        # to use for metrics. Without this, Meta returns empty insights arrays.
-        # Ref: https://developers.facebook.com/docs/marketing-api/insights/parameters/v22.0
-        fields = (
-            f"id,name,status,objective,created_time,updated_time,daily_budget,lifetime_budget,"
-            f"insights.date_preset({date_preset}){{{insight_fields}}},"
-            f"adsets{{id,name,status,effective_status,daily_budget,lifetime_budget,optimization_goal,created_time,updated_time,"
-            f"targeting,bid_strategy,pacing_type,"
-            f"insights.date_preset({date_preset}){{{insight_fields}}},"
-            f"ads{{id,name,status,effective_status,creative{{id}},created_time,updated_time,"
-            f"insights.date_preset({date_preset}){{{insight_fields}}}}}}}"
+        endpoint = (
+            f"act_{self.ad_account_id}/insights"
+            f"?level={level}&date_preset={date_preset}&limit=500&fields={insight_fields}"
         )
+        rows = self._fetch_paginated(endpoint)
 
-        params = {
-            "limit": limit,
-            "fields": fields,
-        }
-        
+        # Key each row by its native ID for client-side join
+        id_field = f"{level}_id"
+        result: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            oid = row.get(id_field)
+            if oid:
+                result[oid] = row
+        logger.info(f"Fetched {len(result)} {level}-level insights rows (date_preset={date_preset})")
+        return result
+
+    def get_campaigns_detailed(self, limit: int = 100, date_preset: str = "last_30d") -> List[Dict[str, Any]]:
+        """Get campaigns with detailed ad sets and ads using the two-step pattern
+        recommended by Meta.
+
+        Step 1: Fetch flat lists of campaigns, ad sets, and ads separately
+        Step 2: Fetch insights at each level (campaign/adset/ad) via /insights edge
+        Step 3: Assemble hierarchy client-side and join insights by ID
+        Step 4: Batch-fetch creative thumbnails
+
+        Ref: https://developers.facebook.com/docs/marketing-api/insights/best-practices/
+        """
         try:
-            response = self._make_request(f"{endpoint}?{'&'.join([f'{k}={v}' for k, v in params.items()])}")
-            campaigns = response.get("data", [])
-            
-            # Handle pagination if needed
-            while "paging" in response and "next" in response["paging"]:
-                try:
-                    next_url = response["paging"]["next"]
-                    # Extract the query string from the full URL
-                    if "?" in next_url:
-                        query_string = next_url.split("?")[1]
-                        response = self._make_request(f"{endpoint}?{query_string}")
-                        campaigns.extend(response.get("data", []))
-                    else:
-                        break
-                except Exception as e:
-                    logger.warning(f"Failed to fetch next page: {e}")
-                    break
-            
-            # Normalize the structure - Meta API returns nested data in 'data' field
-            for campaign in campaigns:
-                # Normalize insights - Meta API returns insights as a list with one object
-                if "insights" in campaign:
-                    insights_data = campaign["insights"]
-                    if isinstance(insights_data, dict) and "data" in insights_data:
-                        insights_list = insights_data["data"]
-                    elif isinstance(insights_data, list):
-                        insights_list = insights_data
-                    else:
-                        insights_list = []
-                    
-                    # Extract the first insights object (or empty dict if none)
-                    campaign["performance_metrics"] = insights_list[0] if insights_list else {}
-                    del campaign["insights"]
-                else:
-                    campaign["performance_metrics"] = {}
-                
-                # Ensure ad_sets is a list
-                # Meta API returns nested fields as objects with 'data' and 'paging' keys
-                if "adsets" in campaign:
-                    if isinstance(campaign["adsets"], dict) and "data" in campaign["adsets"]:
-                        campaign["ad_sets"] = campaign["adsets"]["data"]
-                    elif isinstance(campaign["adsets"], list):
-                        # Sometimes it might already be a list
-                        campaign["ad_sets"] = campaign["adsets"]
-                    else:
-                        campaign["ad_sets"] = []
-                    # Remove the original 'adsets' key if it exists
-                    if "adsets" in campaign:
-                        del campaign["adsets"]
-                else:
-                    campaign["ad_sets"] = []
-                
-                # Normalize ads and insights within each ad set
-                for ad_set in campaign.get("ad_sets", []):
-                    # Normalize ad set insights
-                    if "insights" in ad_set:
-                        insights_data = ad_set["insights"]
-                        if isinstance(insights_data, dict) and "data" in insights_data:
-                            insights_list = insights_data["data"]
-                        elif isinstance(insights_data, list):
-                            insights_list = insights_data
-                        else:
-                            insights_list = []
-                        
-                        ad_set["performance_metrics"] = insights_list[0] if insights_list else {}
-                        del ad_set["insights"]
-                    else:
-                        ad_set["performance_metrics"] = {}
-                    
-                    # Normalize ads
-                    if "ads" in ad_set:
-                        if isinstance(ad_set["ads"], dict) and "data" in ad_set["ads"]:
-                            ad_set["ads"] = ad_set["ads"]["data"]
-                        elif isinstance(ad_set["ads"], list):
-                            # Sometimes it might already be a list
-                            pass  # Already a list, no need to change
-                        else:
-                            ad_set["ads"] = []
-                    else:
-                        ad_set["ads"] = []
-                    
-                    # Normalize insights for each ad
-                    for ad in ad_set.get("ads", []):
-                        if "insights" in ad:
-                            insights_data = ad["insights"]
-                            if isinstance(insights_data, dict) and "data" in insights_data:
-                                insights_list = insights_data["data"]
-                            elif isinstance(insights_data, list):
-                                insights_list = insights_data
-                            else:
-                                insights_list = []
-                            
-                            ad["performance_metrics"] = insights_list[0] if insights_list else {}
-                            del ad["insights"]
-                        else:
-                            ad["performance_metrics"] = {}
+            # ── Step 1a: Fetch all campaigns (flat) ──
+            camp_fields = "id,name,status,effective_status,objective,created_time,updated_time,daily_budget,lifetime_budget"
+            camp_endpoint = f"act_{self.ad_account_id}/campaigns?fields={camp_fields}&limit={limit}"
+            campaigns = self._fetch_paginated(camp_endpoint)
+            logger.info(f"Fetched {len(campaigns)} campaigns")
 
-            # Batch-fetch creative thumbnails and merge back into ads
+            # ── Step 1b: Fetch all ad sets for this account (flat) ──
+            adset_fields = (
+                "id,name,status,effective_status,campaign_id,"
+                "daily_budget,lifetime_budget,optimization_goal,"
+                "created_time,updated_time,targeting,bid_strategy,pacing_type"
+            )
+            adset_endpoint = f"act_{self.ad_account_id}/adsets?fields={adset_fields}&limit=500"
+            all_adsets = self._fetch_paginated(adset_endpoint)
+            logger.info(f"Fetched {len(all_adsets)} ad sets")
+
+            # ── Step 1c: Fetch all ads for this account (flat) ──
+            ad_fields = "id,name,status,effective_status,campaign_id,adset_id,creative,created_time,updated_time"
+            ad_endpoint = f"act_{self.ad_account_id}/ads?fields={ad_fields}&limit=500"
+            all_ads = self._fetch_paginated(ad_endpoint)
+            logger.info(f"Fetched {len(all_ads)} ads")
+
+            # ── Step 2: Fetch insights at each level ──
+            campaign_insights = self._fetch_insights_by_level("campaign", date_preset)
+            adset_insights = self._fetch_insights_by_level("adset", date_preset)
+            ad_insights = self._fetch_insights_by_level("ad", date_preset)
+
+            # ── Step 3: Assemble hierarchy ──
+            # Group ads by adset_id
+            ads_by_adset: Dict[str, List[Dict[str, Any]]] = {}
+            for ad in all_ads:
+                aid = ad.get("adset_id")
+                if not aid:
+                    continue
+                ad["performance_metrics"] = ad_insights.get(ad["id"], {})
+                # Normalize creative field (may be dict with id, or just id)
+                creative = ad.get("creative")
+                if isinstance(creative, str):
+                    ad["creative"] = {"id": creative}
+                elif not isinstance(creative, dict):
+                    ad["creative"] = {}
+                ads_by_adset.setdefault(aid, []).append(ad)
+
+            # Group adsets by campaign_id and attach ads
+            adsets_by_campaign: Dict[str, List[Dict[str, Any]]] = {}
+            for ad_set in all_adsets:
+                cid = ad_set.get("campaign_id")
+                if not cid:
+                    continue
+                ad_set["performance_metrics"] = adset_insights.get(ad_set["id"], {})
+                ad_set["ads"] = ads_by_adset.get(ad_set["id"], [])
+                adsets_by_campaign.setdefault(cid, []).append(ad_set)
+
+            # Attach adsets + insights to campaigns
+            for campaign in campaigns:
+                campaign["performance_metrics"] = campaign_insights.get(campaign["id"], {})
+                campaign["ad_sets"] = adsets_by_campaign.get(campaign["id"], [])
+
+            # ── Step 4: Batch-fetch creative thumbnails ──
             try:
                 creative_ids = set()
                 for campaign in campaigns:
@@ -773,45 +754,16 @@ class MetaAPIClient:
                                     if thumb_data.get("thumbnail_url"):
                                         thumb_count += 1
                     logger.info(f"Merged thumbnails into {merged_count}/{len(creative_ids)} ads ({thumb_count} have thumbnail_url)")
-                    if thumb_count == 0 and merged_count > 0:
-                        logger.warning("All creative merges completed but NONE have thumbnail_url — check API permissions")
-                        # Log first creative's data for debugging
-                        first_cid = list(thumbnails.keys())[0] if thumbnails else None
-                        if first_cid:
-                            logger.warning(f"Sample creative {first_cid}: {list(thumbnails[first_cid].keys())}")
             except Exception as e:
                 logger.error(f"Failed to fetch creative thumbnails: {e}")
-                import traceback
-                logger.error(traceback.format_exc())
 
             return campaigns
-            
+
         except Exception as e:
             logger.error(f"Failed to get detailed campaigns: {e}")
-            # Fallback to the old method if nested fields fail
-            logger.warning("Falling back to separate API calls method")
-            campaigns = self.get_campaigns(limit)
-            
-            for campaign in campaigns:
-                try:
-                    # Get ad sets for this campaign
-                    ad_sets = self.get_ad_sets(campaign["id"], limit=50)
-                    campaign["ad_sets"] = ad_sets
-                    
-                    # Get ads for each ad set
-                    for ad_set in ad_sets:
-                        try:
-                            ads = self.get_ads(ad_set["id"], limit=50)
-                            ad_set["ads"] = ads
-                        except Exception as e:
-                            logger.warning(f"Failed to get ads for ad set {ad_set.get('id')}: {e}")
-                            ad_set["ads"] = []
-                            
-                except Exception as e:
-                    logger.warning(f"Failed to get ad sets for campaign {campaign.get('id')}: {e}")
-                    campaign["ad_sets"] = []
-            
-            return campaigns
+            import traceback
+            logger.error(traceback.format_exc())
+            return []
 
     def update_ad_set_status(self, ad_set_id: str, status: str) -> Dict[str, Any]:
         """Update the status of an ad set (ACTIVE, PAUSED, ARCHIVED)

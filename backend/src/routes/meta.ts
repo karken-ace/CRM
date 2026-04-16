@@ -453,6 +453,18 @@ router.get('/pixel-quality', authenticate, requireRoles('USER', 'ADMIN'), async 
   } catch (error: any) { breakdownErrorHandler(error, res); }
 });
 
+// Ad preview iframe (uses Meta's Ad Previews API)
+router.get('/ads/:ad_id/preview', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRequest, res: Response) => {
+  try {
+    const { agent_id, ad_format } = req.query;
+    const { ad_id } = req.params;
+    if (!agent_id || typeof agent_id !== 'string') return res.status(400).json({ detail: 'agent_id is required' });
+    const format = (typeof ad_format === 'string' ? ad_format : 'MOBILE_FEED_STANDARD');
+    const data = await getAgentMetaData(agent_id, `ads/${ad_id}/preview?ad_format=${format}`);
+    res.json(data);
+  } catch (error: any) { breakdownErrorHandler(error, res); }
+});
+
 // Creative thumbnails (POST because it sends a list of IDs)
 router.post('/creatives/thumbnails', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRequest, res: Response) => {
   try {

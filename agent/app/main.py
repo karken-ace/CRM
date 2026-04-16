@@ -626,16 +626,69 @@ def get_creative_thumbnails_endpoint(request: CreativeThumbnailsRequest):
             return {"status": "success", "thumbnails": {}}
 
         thumbnails = meta_client.get_creative_thumbnails(creative_ids)
-        # Simplify: return just id -> thumbnail_url mapping
-        simple = {}
+        # Return id -> { thumbnail_url, video_id, object_type, image_hash }
+        # object_type values: "VIDEO", "PHOTO", "SHARE", "STATUS", "INVALID"
+        # Ref: https://developers.facebook.com/docs/marketing-api/reference/ad-creative/
+        result = {}
         for cid, data in thumbnails.items():
             url = data.get("thumbnail_url") or data.get("image_url")
-            if url:
-                simple[cid] = url
+            result[cid] = {
+                "thumbnail_url": url,
+                "video_id": data.get("video_id"),
+                "object_type": data.get("object_type"),
+                "image_hash": data.get("image_hash"),
+            }
 
-        return {"status": "success", "thumbnails": simple}
+        return {"status": "success", "thumbnails": result}
     except Exception as e:
         return {"status": "error", "message": f"Failed to get thumbnails: {str(e)}"}
+
+
+@app.get("/meta/ads/{ad_id}/preview")
+def get_ad_preview(ad_id: str, ad_format: str = "MOBILE_FEED_STANDARD"):
+    """Get an interactive preview iframe for an ad.
+
+    Uses Meta's Ad Previews API which returns an iframe HTML that renders
+    the exact ad as users see it (handles video, image, carousel, dynamic).
+
+    Ref: https://developers.facebook.com/docs/marketing-api/reference/ad/previews/
+
+    Args:
+        ad_id: Meta ad ID
+        ad_format: Meta ad format (MOBILE_FEED_STANDARD, DESKTOP_FEED_STANDARD,
+                   INSTAGRAM_STANDARD, INSTAGRAM_STORY, etc.)
+
+    Returns:
+        {status, ad_id, ad_format, iframe_html, iframe_src}
+    """
+    try:
+        if not meta_client.test_connection():
+            return {"status": "error", "message": "Meta API connection failed"}
+
+        # Call Meta's /{ad_id}/previews endpoint
+        endpoint = f"{ad_id}/previews?ad_format={ad_format}"
+        response = meta_client._make_request(endpoint)
+
+        previews = response.get("data", [])
+        if not previews:
+            return {"status": "error", "message": "No preview available for this ad"}
+
+        iframe_html = previews[0].get("body", "")
+
+        # Extract the iframe src URL for easier frontend use
+        import re
+        src_match = re.search(r'src="([^"]+)"', iframe_html)
+        iframe_src = src_match.group(1).replace("&amp;", "&") if src_match else None
+
+        return {
+            "status": "success",
+            "ad_id": ad_id,
+            "ad_format": ad_format,
+            "iframe_html": iframe_html,
+            "iframe_src": iframe_src,
+        }
+    except Exception as e:
+        return {"status": "error", "message": f"Failed to get ad preview: {str(e)}"}
 
 
 # ── Clone Winner: Gemini Video Analysis ──
@@ -719,9 +772,10 @@ def clone_analyze_creative(request: CloneAnalyzeRequest):
 
         # Check file size (reject > 10 min / ~200MB)
         file_size = os.path.getsize(tmp_path)
+        # Spec: Reject videos > 10 minutes (~200MB at typical Meta ad encoding)
         if file_size > 200 * 1024 * 1024:
             os.unlink(tmp_path)
-            return {"status": "error", "message": "Video is too large (>200MB). Clone Winner works best with ads under 3 minutes."}
+            return {"status": "error", "message": "This video is too long to analyse. Clone Winner works best with ads under 3 minutes."}
 
         # Step 3: Upload to Gemini and analyze
         try:
@@ -734,8 +788,24 @@ def clone_analyze_creative(request: CloneAnalyzeRequest):
 
             genai.configure(api_key=gemini_key)
 
-            # Upload video file
-            video_file = genai.upload_file(tmp_path, mime_type="video/mp4")
+            # Upload video file — retry once after 5s per spec
+            video_file = None
+            last_upload_error = None
+            for attempt in range(2):
+                try:
+                    video_file = genai.upload_file(tmp_path, mime_type="video/mp4")
+                    break
+                except Exception as upload_err:
+                    last_upload_error = upload_err
+                    if attempt == 0:
+                        time.sleep(5)
+                    else:
+                        os.unlink(tmp_path)
+                        return {"status": "error", "message": f"We couldn't process this video automatically — you can still generate a brief by describing it manually. ({str(upload_err)})"}
+
+            if video_file is None:
+                os.unlink(tmp_path)
+                return {"status": "error", "message": f"Video upload failed: {last_upload_error}"}
 
             # Poll until processed
             max_wait = 120  # seconds
@@ -821,8 +891,9 @@ def clone_analyze_local_video(request: LocalVideoAnalyzeRequest):
         return {"status": "error", "message": f"Video file not found: {video_path}. Place an MP4 file in the agent/ directory."}
 
     file_size = os.path.getsize(video_path)
+    # Spec: Reject videos > 10 minutes (~200MB at typical Meta ad encoding)
     if file_size > 200 * 1024 * 1024:
-        return {"status": "error", "message": "Video is too large (>200MB)."}
+        return {"status": "error", "message": "This video is too long to analyse. Clone Winner works best with ads under 3 minutes."}
 
     try:
         import google.generativeai as genai
@@ -832,7 +903,18 @@ def clone_analyze_local_video(request: LocalVideoAnalyzeRequest):
             return {"status": "error", "message": "GEMINI_API_KEY not configured. Set it as an environment variable."}
 
         genai.configure(api_key=gemini_key)
-        video_file = genai.upload_file(video_path, mime_type="video/mp4")
+
+        # Upload video file — retry once after 5s per spec
+        video_file = None
+        for attempt in range(2):
+            try:
+                video_file = genai.upload_file(video_path, mime_type="video/mp4")
+                break
+            except Exception as upload_err:
+                if attempt == 0:
+                    time.sleep(5)
+                else:
+                    return {"status": "error", "message": f"We couldn't process this video automatically — you can still generate a brief by describing it manually. ({str(upload_err)})"}
 
         max_wait = 120
         waited = 0

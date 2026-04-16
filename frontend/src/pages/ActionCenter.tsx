@@ -350,10 +350,11 @@ const ActionCenter: React.FC = () => {
         const revenue = getActionValue(m.action_values, ['purchase', 'omni_purchase']);
         const adRoas = spend > 0 ? revenue / spend : 0;
 
-        const video3s = getVideoMetricValue(m.video_3_sec_watched_actions)
-          || getVideoMetricValue(m.video_thruplay_watched_actions)
-          || getVideoMetricValue(m.video_30_sec_watched_actions)
-          || getActionValue(m.actions, ['video_view']);
+        // Hook rate = 3-second video views / impressions.
+        // Meta's "video_view" action = a 3+ second view (same as old video_3_sec_watched_actions).
+        // Ref: https://developers.facebook.com/docs/marketing-api/reference/ads-insights/
+        const video3s = getActionValue(m.actions, ['video_view'])
+          || getVideoMetricValue(m.video_30_sec_watched_actions);
         const hookRate = impressions > 0 && video3s > 0 ? (video3s / impressions) * 100 : null;
 
         const freq = parseFloat(m.frequency || '0');
@@ -659,14 +660,29 @@ const ActionCenter: React.FC = () => {
             <div className="flex flex-col">
               {topAds.map((ad, i) => (
                 <div key={ad.id} className={`flex items-center gap-3 py-[13px] ${i < topAds.length - 1 ? 'border-b border-[#E8E7E3]' : ''}`}>
-                  <div className="w-9 h-9 rounded-lg bg-[#F7F7F5] border border-[#E8E7E3] overflow-hidden shrink-0">
-                    {(thumbnails[ad.creative?.id] || ad.creative?.thumbnail_url || ad.creative?.image_url) ? (
-                      <img src={thumbnails[ad.creative?.id] || ad.creative?.thumbnail_url || ad.creative?.image_url} alt="" className="w-full h-full object-cover" />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-[16px]">
-                        {ad.hookRate !== null ? '🎥' : '🖼'}
-                      </div>
-                    )}
+                  <div className="w-9 h-9 rounded-lg bg-[#F7F7F5] border border-[#E8E7E3] overflow-hidden shrink-0 relative">
+                    {(() => {
+                      const info = thumbnails[ad.creative?.id];
+                      const url = info?.thumbnail_url || ad.creative?.thumbnail_url || ad.creative?.image_url;
+                      const isVideo = !!info?.video_id || info?.object_type === 'VIDEO';
+                      if (url) {
+                        return (
+                          <>
+                            <img src={url} alt="" className="w-full h-full object-cover" />
+                            {isVideo && (
+                              <div className="absolute inset-0 flex items-center justify-center bg-black/20">
+                                <span className="text-white text-[12px]">▶</span>
+                              </div>
+                            )}
+                          </>
+                        );
+                      }
+                      return (
+                        <div className="w-full h-full flex items-center justify-center text-[16px]">
+                          {ad.hookRate !== null ? '🎥' : '🖼'}
+                        </div>
+                      );
+                    })()}
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="text-[13.5px] font-semibold truncate">{ad.name}</div>

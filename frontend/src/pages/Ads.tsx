@@ -4,6 +4,7 @@ import { MetaCampaign } from '../types';
 import { useAgent } from '../contexts/AgentContext';
 import { useDateRange } from '../contexts/DateRangeContext';
 import { useCreativeThumbnails } from '../hooks/useCreativeThumbnails';
+import AdPreviewModal from '../components/AdPreviewModal';
 
 /* ─── Helpers ────────────────────────────────────────────────────────────── */
 
@@ -43,6 +44,7 @@ const Ads: React.FC = () => {
   const { datePreset } = useDateRange();
   const [campaigns, setCampaigns] = useState<MetaCampaign[]>([]);
   const [loading, setLoading] = useState(true);
+  const [previewAd, setPreviewAd] = useState<{ id: string; name: string } | null>(null);
   const [campaignFilter, setCampaignFilter] = useState<string>('all');
   const [adSetFilter, setAdSetFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
@@ -137,13 +139,30 @@ const Ads: React.FC = () => {
                   <tr key={ad.id} className="border-b border-[#E8E7E3] hover:bg-[#FAFAF9] transition-colors">
                     <td className="px-5 py-[14px]">
                       <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-lg bg-[#F7F7F5] border border-[#E8E7E3] overflow-hidden shrink-0">
-                          {(thumbnails[ad.creative?.id] || ad.creative?.thumbnail_url || ad.creative?.image_url) ? (
-                            <img src={thumbnails[ad.creative?.id] || ad.creative?.thumbnail_url || ad.creative?.image_url} alt="" className="w-full h-full object-cover" />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center text-[10px] font-bold text-[#AEADA8]">AD</div>
-                          )}
-                        </div>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); setPreviewAd({ id: ad.id, name: ad.name || 'Ad' }); }}
+                          title="Click to preview"
+                          className="w-9 h-9 rounded-lg bg-[#F7F7F5] border border-[#E8E7E3] overflow-hidden shrink-0 relative cursor-pointer hover:ring-2 hover:ring-[#7C3AED] transition-all p-0"
+                        >
+                          {(() => {
+                            const info = thumbnails[ad.creative?.id];
+                            const url = info?.thumbnail_url || ad.creative?.thumbnail_url || ad.creative?.image_url;
+                            const isVideo = !!info?.video_id || info?.object_type === 'VIDEO';
+                            if (url) {
+                              return (
+                                <>
+                                  <img src={url} alt="" className="w-full h-full object-cover" />
+                                  {isVideo && (
+                                    <div className="absolute inset-0 flex items-center justify-center bg-black/20">
+                                      <span className="text-white text-[12px]">▶</span>
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            }
+                            return <div className="w-full h-full flex items-center justify-center text-[10px] font-bold text-[#AEADA8]">AD</div>;
+                          })()}
+                        </button>
                         <div className="text-[13.5px] font-semibold text-[#111110] truncate max-w-[200px]">{ad.name}</div>
                       </div>
                     </td>
@@ -163,6 +182,15 @@ const Ads: React.FC = () => {
           </table>
         </div>
       </div>
+
+      {/* Ad Preview Modal */}
+      <AdPreviewModal
+        isOpen={!!previewAd}
+        onClose={() => setPreviewAd(null)}
+        agentId={selectedAgent?.id}
+        adId={previewAd?.id}
+        adName={previewAd?.name}
+      />
     </div>
   );
 };

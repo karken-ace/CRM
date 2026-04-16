@@ -25,6 +25,7 @@ interface CreativeCardProps {
   creative: CreativeData;
   onAnalyze: (creative: CreativeData) => void;
   onAction?: (action: string, creative: CreativeData) => void;
+  previewSrc?: string;
 }
 
 const badgeConfig: Record<string, { cls: string; label: string }> = {
@@ -37,7 +38,7 @@ const badgeConfig: Record<string, { cls: string; label: string }> = {
 
 const rankEmoji = ['🥇', '🥈', '🥉'];
 
-const CreativeCard: React.FC<CreativeCardProps> = ({ creative, onAnalyze, onAction }) => {
+const CreativeCard: React.FC<CreativeCardProps> = ({ creative, onAnalyze, onAction, previewSrc }) => {
   const c = creative;
   const badge = badgeConfig[c.status] || badgeConfig.active;
   const isTop = c.status === 'top';
@@ -47,18 +48,31 @@ const CreativeCard: React.FC<CreativeCardProps> = ({ creative, onAnalyze, onActi
 
   return (
     <div
-      className={`rounded-2xl overflow-hidden cursor-pointer relative transition-all duration-200 hover:-translate-y-[3px] group animate-fade-up ${
+      className={`rounded-2xl overflow-hidden relative transition-all duration-200 hover:-translate-y-[3px] group animate-fade-up ${
         isTop ? 'shadow-[0_0_0_2px_#6EE7B7,0_8px_28px_rgba(110,231,183,0.15)]' : 'shadow-[0_4px_20px_rgba(0,0,0,0.15)]'
       } hover:shadow-[0_12px_36px_rgba(0,0,0,0.25)]`}
       style={{ background: '#1A1C2E' }}
-      onClick={() => onAnalyze(c)}
     >
-      {/* Thumbnail */}
+      {/* Thumbnail or interactive preview iframe */}
       <div className="relative w-full overflow-hidden bg-[#0f0f1a]" style={{ aspectRatio: '3/2' }}>
-        {c.thumbnailUrl ? (
-          <img src={c.thumbnailUrl} alt={c.name} loading="lazy" className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04]" />
+        {previewSrc ? (
+          <iframe
+            src={previewSrc}
+            title={c.name}
+            className="w-full h-full border-0 relative z-[1]"
+            allow="autoplay; encrypted-media"
+            loading="lazy"
+          />
+        ) : c.thumbnailUrl ? (
+          <img
+            src={c.thumbnailUrl}
+            alt={c.name}
+            loading="lazy"
+            onClick={() => onAnalyze(c)}
+            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04] cursor-pointer"
+          />
         ) : (
-          <div className="w-full h-full flex items-center justify-center text-[40px] bg-gradient-to-br from-[#1A1C2E] to-[#22253A]">
+          <div onClick={() => onAnalyze(c)} className="w-full h-full flex items-center justify-center text-[40px] bg-gradient-to-br from-[#1A1C2E] to-[#22253A] cursor-pointer">
             {c.format === 'Video' ? '🎥' : c.format === 'Carousel' ? '🖼' : '📷'}
           </div>
         )}
@@ -73,9 +87,12 @@ const CreativeCard: React.FC<CreativeCardProps> = ({ creative, onAnalyze, onActi
           {badge.label}
         </div>
 
-        {/* Hover overlay */}
-        <div className="absolute inset-0 z-10 flex flex-col justify-end p-3 gap-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200"
-          style={{ background: 'linear-gradient(to top, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.3) 55%, transparent 100%)' }}
+        {/* Hover overlay — when iframe, only bottom strip; otherwise full overlay */}
+        <div
+          className={`absolute z-10 flex flex-col justify-end p-3 gap-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200 ${
+            previewSrc ? 'left-0 right-0 bottom-0' : 'inset-0'
+          }`}
+          style={{ background: previewSrc ? 'linear-gradient(to top, rgba(10,10,20,0.95) 0%, rgba(10,10,20,0.6) 100%)' : 'linear-gradient(to top, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.3) 55%, transparent 100%)' }}
         >
           <button
             onClick={(e) => { e.stopPropagation(); onAnalyze(c); }}
@@ -105,7 +122,7 @@ const CreativeCard: React.FC<CreativeCardProps> = ({ creative, onAnalyze, onActi
       </div>
 
       {/* Body */}
-      <div className="px-4 pt-[14px] pb-4">
+      <div className="px-4 pt-[14px] pb-4 cursor-pointer" onClick={() => onAnalyze(c)}>
         {/* Rank + title */}
         <div className="flex items-center gap-[10px] mb-[6px]">
           <div className={`w-8 h-8 rounded-lg shrink-0 flex items-center justify-center text-[11px] font-extrabold border ${

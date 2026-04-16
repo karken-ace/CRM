@@ -211,6 +211,10 @@ class ApiService {
     });
   }
 
+  async getAdPreview(agentId: string, adId: string, adFormat: string = 'DESKTOP_FEED_STANDARD'): Promise<{ data: any }> {
+    return this.api.get(`/meta/ads/${adId}/preview?agent_id=${agentId}&ad_format=${adFormat}`);
+  }
+
   // Ad Set Rules endpoints
   async getAdSetRules(agentId?: string, campaignId?: string): Promise<{ data: AdSetRule[] }> {
     const params: any = {};
