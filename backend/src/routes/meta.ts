@@ -19,8 +19,10 @@ async function getAgentMetaData(agentId: string, endpoint: string): Promise<any>
 
   try {
     const agentUrl = `${config.agent.baseUrl}/meta/${endpoint}`;
-    // 60s timeout — hierarchical campaigns + thumbnail fetching can take 30+ seconds
-    const response = await axios.get(agentUrl, { timeout: 60000 });
+    // 240s — hierarchical campaigns + thumbnails + any brief rate-limit retry in
+    // the agent. Must be ≤ nginx proxy_read_timeout (300s) and large enough for
+    // Meta's cold-cache response plus one short backoff.
+    const response = await axios.get(agentUrl, { timeout: 240000 });
     return response.data;
   } catch (error: any) {
     if (error.code === 'ECONNABORTED') {
@@ -371,6 +373,36 @@ router.put('/adsets/:adset_id/status', authenticate, requireRoles('USER', 'ADMIN
       return res.status(503).json({ detail: error.message });
     }
     return res.status(502).json({ detail: error.message || 'Failed to update ad set status' });
+  }
+});
+
+// Update a single Ad's status (distinct from adset). Used by Top Creatives
+// Pause / Resume buttons, which operate on one ad_id at a time.
+router.put('/ads/:ad_id/status', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRequest, res: Response) => {
+  try {
+    const { agent_id } = req.query;
+    const { ad_id } = req.params;
+    const { status } = req.body;
+
+    if (!agent_id || typeof agent_id !== 'string') {
+      return res.status(400).json({ detail: 'agent_id is required' });
+    }
+    if (!status || typeof status !== 'string') {
+      return res.status(400).json({ detail: 'status is required' });
+    }
+    if (!['ACTIVE', 'PAUSED', 'ARCHIVED'].includes(status)) {
+      return res.status(400).json({ detail: 'Invalid status. Must be ACTIVE, PAUSED, or ARCHIVED' });
+    }
+
+    const data = await updateAgentMetaData(agent_id, `ads/${ad_id}/status`, { status });
+    res.json(data);
+  } catch (error: any) {
+    console.error('Update ad status error:', error);
+    if (error.message === 'Agent not found') return res.status(404).json({ detail: error.message });
+    if (error.message.includes('offline')) return res.status(503).json({ detail: error.message });
+    if (error.message.includes('timeout')) return res.status(504).json({ detail: error.message });
+    if (error.message.includes('connect')) return res.status(503).json({ detail: error.message });
+    return res.status(502).json({ detail: error.message || 'Failed to update ad status' });
   }
 });
 

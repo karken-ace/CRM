@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatCurrency } from '../utils/currency';
 
 export interface CreativeData {
   id: string;
@@ -19,6 +20,10 @@ export interface CreativeData {
   createdTime?: string;
   thumbnailUrl?: string;
   trend: 'up' | 'down' | 'flat';
+  /** Live Meta effective_status — drives the Pause / Resume toggle. */
+  effectiveStatus?: 'ACTIVE' | 'PAUSED' | 'ARCHIVED' | 'DELETED' | string;
+  /** True while a pause/resume request is in flight; button shows spinner + disabled. */
+  isMutating?: boolean;
 }
 
 interface CreativeCardProps {
@@ -26,6 +31,8 @@ interface CreativeCardProps {
   onAnalyze: (creative: CreativeData) => void;
   onAction?: (action: string, creative: CreativeData) => void;
   previewSrc?: string;
+  /** Ad-account billing currency (ISO 4217). Falls back to USD if missing. */
+  currency?: string | null;
 }
 
 const badgeConfig: Record<string, { cls: string; label: string }> = {
@@ -38,10 +45,12 @@ const badgeConfig: Record<string, { cls: string; label: string }> = {
 
 const rankEmoji = ['🥇', '🥈', '🥉'];
 
-const CreativeCard: React.FC<CreativeCardProps> = ({ creative, onAnalyze, onAction, previewSrc }) => {
+const CreativeCard: React.FC<CreativeCardProps> = ({ creative, onAnalyze, onAction, previewSrc, currency }) => {
   const c = creative;
   const badge = badgeConfig[c.status] || badgeConfig.active;
   const isTop = c.status === 'top';
+  const isPaused = c.effectiveStatus === 'PAUSED';
+  const isMutating = !!c.isMutating;
   const counterLabel = c.format === 'Video' ? '▶ Video' : c.format === 'Carousel' ? '1/5' : c.format;
   const hookDisplay = c.hookRate !== null ? `${c.hookRate.toFixed(0)}%` : '—';
   const roasColor = c.roas >= 3 ? '#6EE7B7' : c.roas >= 2 ? '#FCD34D' : '#FCA5A5';
@@ -87,6 +96,15 @@ const CreativeCard: React.FC<CreativeCardProps> = ({ creative, onAnalyze, onActi
           {badge.label}
         </div>
 
+        {/* Paused overlay — fades the creative and tags it as paused */}
+        {isPaused && (
+          <div className="absolute inset-0 z-[4] flex items-center justify-center pointer-events-none" style={{ background: 'rgba(10,10,20,0.55)', backdropFilter: 'grayscale(60%)' }}>
+            <div className="px-3 py-[5px] rounded-[8px] text-[12px] font-bold text-white border border-white/20" style={{ background: 'rgba(0,0,0,0.6)' }}>
+              ⏸ Paused
+            </div>
+          </div>
+        )}
+
         {/* Hover overlay — when iframe, only bottom strip; otherwise full overlay */}
         <div
           className={`absolute z-10 flex flex-col justify-end p-3 gap-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200 ${
@@ -102,19 +120,40 @@ const CreativeCard: React.FC<CreativeCardProps> = ({ creative, onAnalyze, onActi
             ✨ AI Analyze
           </button>
           <div className="flex gap-[6px]">
-            <button onClick={(e) => { e.stopPropagation(); onAction?.('clone', c); }} className="flex-1 py-2 px-[6px] rounded-lg text-[#A78BFA] text-[11.5px] font-semibold flex items-center justify-center gap-[5px] cursor-pointer border transition-colors hover:bg-[rgba(124,58,237,0.25)]" style={{ background: 'rgba(124,58,237,0.15)', borderColor: 'rgba(124,58,237,0.3)' }}>
-              ✦ Clone
-            </button>
+            {c.format === 'Video' && (
+              <button onClick={(e) => { e.stopPropagation(); onAction?.('clone', c); }} className="flex-1 py-2 px-[6px] rounded-lg text-[#A78BFA] text-[11.5px] font-semibold flex items-center justify-center gap-[5px] cursor-pointer border transition-colors hover:bg-[rgba(124,58,237,0.25)]" style={{ background: 'rgba(124,58,237,0.15)', borderColor: 'rgba(124,58,237,0.3)' }}>
+                ✦ Clone
+              </button>
+            )}
             <button onClick={(e) => { e.stopPropagation(); onAction?.('preview', c); }} className="flex-1 py-2 px-[6px] rounded-lg text-[rgba(255,255,255,0.85)] text-[11.5px] font-semibold flex items-center justify-center gap-[5px] cursor-pointer border transition-colors" style={{ background: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.15)' }}>
               👁 Preview
             </button>
-            {c.status === 'kill' ? (
-              <button onClick={(e) => { e.stopPropagation(); onAction?.('kill', c); }} className="flex-1 py-2 px-[6px] rounded-lg text-[#FCA5A5] text-[11.5px] font-semibold flex items-center justify-center gap-[5px] cursor-pointer border transition-colors hover:bg-[rgba(239,68,68,0.35)]" style={{ background: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.15)' }}>
-                ✕ Kill
+            {isPaused ? (
+              <button
+                disabled={isMutating}
+                onClick={(e) => { e.stopPropagation(); onAction?.('resume', c); }}
+                className="flex-1 py-2 px-[6px] rounded-lg text-[#6EE7B7] text-[11.5px] font-semibold flex items-center justify-center gap-[5px] cursor-pointer border transition-colors hover:bg-[rgba(110,231,183,0.25)] disabled:opacity-50 disabled:cursor-wait"
+                style={{ background: 'rgba(16,185,129,0.15)', borderColor: 'rgba(110,231,183,0.35)' }}
+              >
+                {isMutating ? '…' : '▶ Resume'}
+              </button>
+            ) : c.status === 'kill' ? (
+              <button
+                disabled={isMutating}
+                onClick={(e) => { e.stopPropagation(); onAction?.('kill', c); }}
+                className="flex-1 py-2 px-[6px] rounded-lg text-[#FCA5A5] text-[11.5px] font-semibold flex items-center justify-center gap-[5px] cursor-pointer border transition-colors hover:bg-[rgba(239,68,68,0.35)] disabled:opacity-50 disabled:cursor-wait"
+                style={{ background: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.15)' }}
+              >
+                {isMutating ? '…' : '✕ Kill'}
               </button>
             ) : (
-              <button onClick={(e) => { e.stopPropagation(); onAction?.('pause', c); }} className="flex-1 py-2 px-[6px] rounded-lg text-[rgba(255,255,255,0.85)] text-[11.5px] font-semibold flex items-center justify-center gap-[5px] cursor-pointer border transition-colors" style={{ background: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.15)' }}>
-                ⏸ Pause
+              <button
+                disabled={isMutating}
+                onClick={(e) => { e.stopPropagation(); onAction?.('pause', c); }}
+                className="flex-1 py-2 px-[6px] rounded-lg text-[rgba(255,255,255,0.85)] text-[11.5px] font-semibold flex items-center justify-center gap-[5px] cursor-pointer border transition-colors disabled:opacity-50 disabled:cursor-wait"
+                style={{ background: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.15)' }}
+              >
+                {isMutating ? '…' : '⏸ Pause'}
               </button>
             )}
           </div>
@@ -145,7 +184,7 @@ const CreativeCard: React.FC<CreativeCardProps> = ({ creative, onAnalyze, onActi
             <div className="w-[9px] h-[9px] rounded-full shrink-0 bg-[#A78BFA]" />
             <div className="text-[13px] text-[rgba(255,255,255,0.55)] flex-1">Amount Spent</div>
             <div className="text-[14px] font-bold text-white">
-              ${c.spend.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+              {formatCurrency(c.spend, currency, { fractionDigits: 0 })}
               <span className={`text-[11px] ml-1 ${c.trend === 'up' ? 'text-[#6EE7B7]' : c.trend === 'down' ? 'text-[#FCA5A5]' : 'text-[rgba(255,255,255,0.35)]'}`}>
                 {c.trend === 'up' ? '↗' : c.trend === 'down' ? '↘' : '→'}
               </span>

@@ -450,11 +450,11 @@ router.post('/execute-action', authenticate, requireRoles('USER', 'ADMIN'), asyn
 
 /**
  * AI Creative Analysis
- * Analyzes a specific ad creative using OpenAI and returns insights, brief, and hook variants
+ * Analyzes a specific ad creative using Claude and returns insights, brief, and hook variants
  */
 router.post('/creative-analysis', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRequest, res: Response) => {
   try {
-    const { agent_id, creative_data, campaign_context } = req.body;
+    const { agent_id, creative_data, campaign_context, currency } = req.body;
 
     if (!agent_id || !creative_data) {
       return res.status(400).json({ detail: 'agent_id and creative_data are required' });
@@ -462,7 +462,7 @@ router.post('/creative-analysis', authenticate, requireRoles('USER', 'ADMIN'), a
 
     // Import analyzeCreative dynamically to avoid circular deps
     const { analyzeCreative } = await import('../utils/ai');
-    const result = await analyzeCreative(creative_data, campaign_context);
+    const result = await analyzeCreative(creative_data, campaign_context, currency);
 
     res.json({
       success: true,

@@ -6,6 +6,7 @@ export interface CreativeInfo {
   video_id?: string;
   object_type?: string; // "VIDEO", "PHOTO", "SHARE", "STATUS"
   image_hash?: string;
+  is_video?: boolean;
 }
 
 /**
@@ -49,7 +50,7 @@ export function useCreativeThumbnails(
         const data: Record<string, CreativeInfo> = res.data?.thumbnails || {};
         const count = Object.keys(data).length;
         const withUrls = Object.values(data).filter(d => d.thumbnail_url).length;
-        const videoCount = Object.values(data).filter(d => d.video_id || d.object_type === 'VIDEO').length;
+        const videoCount = Object.values(data).filter(d => isVideoCreative(d)).length;
         console.log(`[useCreativeThumbnails] Got ${count} creatives (${withUrls} with thumbnails, ${videoCount} videos)`);
         setCreatives(data);
       })
@@ -66,5 +67,6 @@ export function useCreativeThumbnails(
  */
 export function isVideoCreative(info?: CreativeInfo): boolean {
   if (!info) return false;
+  if (typeof info.is_video === 'boolean') return info.is_video;
   return !!info.video_id || info.object_type === 'VIDEO';
 }

@@ -134,7 +134,7 @@ router.post('/generate', authenticate, requireRoles('USER', 'ADMIN'), [
     });
   } catch (error: any) {
     console.error('Generate rule error:', error);
-    if (error.message.includes('OpenAI') || error.message.includes('API key')) {
+    if (error.message.includes('Anthropic') || error.message.includes('API key')) {
       return res.status(503).json({ detail: error.message });
     }
     res.status(500).json({ detail: error.message || 'Internal server error' });

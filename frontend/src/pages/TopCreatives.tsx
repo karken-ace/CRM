@@ -5,9 +5,9 @@ import { useDateRange } from '../contexts/DateRangeContext';
 import CreativeCard, { CreativeData } from '../components/CreativeCard';
 import CreativeAnalysisPanel from '../components/CreativeAnalysisPanel';
 import CloneWinnerPanel from '../components/CloneWinnerPanel';
+import AdPreviewModal from '../components/AdPreviewModal';
 import { showToast } from '../components/Toast';
-import { useCreativeThumbnails } from '../hooks/useCreativeThumbnails';
-import { useAdPreviews } from '../hooks/useAdPreviews';
+import { useCreativeThumbnails, isVideoCreative } from '../hooks/useCreativeThumbnails';
 
 /* ─── Helpers ────────────────────────────────────────────────────────────── */
 
@@ -87,15 +87,16 @@ const TopCreatives: React.FC = () => {
   const [panelOpen, setPanelOpen] = useState(false);
   const [cloneCreative, setCloneCreative] = useState<CreativeData | null>(null);
   const [clonePanelOpen, setClonePanelOpen] = useState(false);
+  const [previewAd, setPreviewAd] = useState<{ id: string; name: string } | null>(null);
+  // Ad-account billing currency from Meta — drives every money render on this page.
+  const [currency, setCurrency] = useState<string | null>(null);
 
-  // Fetch thumbnails separately (hierarchical API doesn't include them)
+  // Fetch thumbnails separately (hierarchical API doesn't include them).
+  // No iframe auto-embed — Meta's preview iframe loads a large bundle per ad
+  // and logs noisy internal errors (useCometRouterIsPermalink, video segment
+  // 404s, PiP policy). The static thumbnail is clean; users can click Preview
+  // on any card to open a single iframe on demand via AdPreviewModal.
   const thumbnails = useCreativeThumbnails(selectedAgent?.id, rawCampaigns);
-
-  // Collect ad IDs for interactive iframe previews (top 8 by spend to limit API calls)
-  const topAdIds = useMemo(() => {
-    return allCreatives.slice(0, 8).map(c => c.id).filter(Boolean);
-  }, [allCreatives]);
-  const adPreviews = useAdPreviews(selectedAgent?.id, topAdIds);
 
   // Fetch and process data
   useEffect(() => {
@@ -107,6 +108,7 @@ const TopCreatives: React.FC = () => {
         const raw = res.data;
         const campaigns = raw?.data?.campaigns || raw?.campaigns || [];
         setRawCampaigns(campaigns);
+        setCurrency(raw?.data?.currency || raw?.currency || null);
 
         const ads: CreativeData[] = [];
         const purchaseTypes = ['purchase', 'omni_purchase', 'offsite_conversion.fb_pixel_purchase'];
@@ -168,6 +170,7 @@ const TopCreatives: React.FC = () => {
                 creativeId: ad.creative?.id,
                 thumbnailUrl: ad.creative?.thumbnail_url || ad.creative?.image_url || undefined,
                 trend,
+                effectiveStatus: ad.effective_status || ad.status,
               });
             }
 
@@ -210,21 +213,26 @@ const TopCreatives: React.FC = () => {
     fetch();
   }, [selectedAgent, datePreset]);
 
-  // Filter, search, sort
-  const filteredCreatives = useMemo(() => {
-    let result = allCreatives.map(c => {
-      // Merge thumbnail + format info from separate creative API call
+  // Merge thumbnail + video detection from the separate creative API call.
+  // Video detection uses the server-computed is_video signal which checks
+  // video_id, object_story_spec.video_data, and asset_feed_spec.videos.
+  const mergedCreatives = useMemo(() => {
+    return allCreatives.map(c => {
       const info = c.creativeId ? thumbnails[c.creativeId] : undefined;
       const mergedUrl = c.thumbnailUrl || info?.thumbnail_url;
-      // Detect video from Meta's AdCreative fields (more reliable than name-based guessing)
-      const isVideo = !!info?.video_id || info?.object_type === 'VIDEO';
       let format = c.format;
       if (info) {
-        if (isVideo) format = 'Video';
+        if (isVideoCreative(info)) format = 'Video';
         else if (info.object_type === 'PHOTO') format = 'Image';
+        else format = 'Image';
       }
       return { ...c, thumbnailUrl: mergedUrl, format };
     });
+  }, [allCreatives, thumbnails]);
+
+  // Filter, search, sort
+  const filteredCreatives = useMemo(() => {
+    let result = [...mergedCreatives];
 
     // Filter
     if (activeFilter !== 'all') {
@@ -251,9 +259,13 @@ const TopCreatives: React.FC = () => {
     });
 
     return result;
-  }, [allCreatives, activeFilter, searchQuery, sortField, thumbnails]);
+  }, [mergedCreatives, activeFilter, searchQuery, sortField]);
 
-  const winner = allCreatives[0]; // #1 by ROAS
+  // #1 by ROAS restricted to video creatives, since Clone Winner only supports video
+  const winner = useMemo(
+    () => mergedCreatives.find(c => c.format === 'Video'),
+    [mergedCreatives],
+  );
 
   const handleAnalyze = (creative: CreativeData) => {
     setSelectedCreative(creative);
@@ -261,22 +273,53 @@ const TopCreatives: React.FC = () => {
   };
 
   const handleClone = (creative: CreativeData) => {
+    if (creative.format !== 'Video' && creative.id !== 'demo_local') {
+      showToast('Clone Winner only works on video ads', 'info');
+      return;
+    }
     setCloneCreative(creative);
     setClonePanelOpen(true);
+  };
+
+  const setCreativeField = (adId: string, patch: Partial<CreativeData>) => {
+    setAllCreatives(prev => prev.map(c => (c.id === adId ? { ...c, ...patch } : c)));
+  };
+
+  // Optimistic ad-level pause/resume. Flips the card's effectiveStatus
+  // immediately, reverts on API failure. Meta accepts POST /{ad-id} with
+  // status=ACTIVE|PAUSED — so the same handler covers both directions.
+  const handleToggleStatus = async (creative: CreativeData, nextStatus: 'ACTIVE' | 'PAUSED') => {
+    if (!selectedAgent) return;
+    const prevStatus = creative.effectiveStatus;
+    const verb = nextStatus === 'PAUSED' ? 'pause' : 'resume';
+
+    setCreativeField(creative.id, { effectiveStatus: nextStatus, isMutating: true });
+    try {
+      const res = await apiService.updateAdStatus(selectedAgent.id, creative.id, nextStatus);
+      const data = res.data;
+      if (data?.status === 'error') {
+        throw new Error(data.message || `Failed to ${verb}`);
+      }
+      setCreativeField(creative.id, { isMutating: false });
+      showToast(`${creative.name} ${verb}d`, 'success');
+    } catch (err: any) {
+      setCreativeField(creative.id, { effectiveStatus: prevStatus, isMutating: false });
+      const detail = err?.response?.data?.detail || err?.message || `Failed to ${verb}`;
+      showToast(detail, 'error');
+    }
   };
 
   const handleAction = (action: string, creative: CreativeData) => {
     if (action === 'clone') {
       handleClone(creative);
     } else if (action === 'pause' || action === 'kill') {
-      if (!selectedAgent) return;
-      apiService.executeRecommendationAction(selectedAgent.id, 'pause', creative.id)
-        .then(() => showToast(`${creative.name} paused`, 'success'))
-        .catch(() => showToast('Failed to pause', 'error'));
+      handleToggleStatus(creative, 'PAUSED');
+    } else if (action === 'resume') {
+      handleToggleStatus(creative, 'ACTIVE');
     } else if (action === 'duplicate') {
       showToast('Duplicate — coming soon', 'info');
     } else if (action === 'preview') {
-      showToast('Preview — coming soon', 'info');
+      setPreviewAd({ id: creative.id, name: creative.name });
     }
   };
 
@@ -405,7 +448,7 @@ const TopCreatives: React.FC = () => {
         <div className={`grid gap-4 ${viewMode === 'grid' ? 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4' : 'grid-cols-1 md:grid-cols-2'}`}>
           {filteredCreatives.map((creative, idx) => (
             <div key={creative.id} style={{ animationDelay: `${idx * 0.05}s` }}>
-              <CreativeCard creative={creative} onAnalyze={handleAnalyze} onAction={handleAction} previewSrc={adPreviews[creative.id]} />
+              <CreativeCard creative={creative} onAnalyze={handleAnalyze} onAction={handleAction} currency={currency} />
             </div>
           ))}
         </div>
@@ -422,6 +465,7 @@ const TopCreatives: React.FC = () => {
         isOpen={panelOpen}
         onClose={() => setPanelOpen(false)}
         agentId={selectedAgent?.id}
+        currency={currency}
         campaignContext={selectedCreative ? {
           objective: selectedCreative.campaignName,
           totalSpend: allCreatives.reduce((s, c) => s + c.spend, 0),
@@ -446,6 +490,15 @@ const TopCreatives: React.FC = () => {
           hold_rate: 0,
           top_audience: cloneCreative.adSetName,
         } : undefined}
+      />
+
+      {/* On-demand Ad Preview — one iframe at a time, only after user clicks Preview */}
+      <AdPreviewModal
+        isOpen={!!previewAd}
+        onClose={() => setPreviewAd(null)}
+        agentId={selectedAgent?.id}
+        adId={previewAd?.id}
+        adName={previewAd?.name}
       />
     </div>
   );

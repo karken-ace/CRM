@@ -270,34 +270,40 @@ router.post('/', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRe
 
     // Step 2: Generate concepts with Claude (or use demo fallback)
     let conceptsResult: any = null;
+    let claudeError: string | null = null;
+    let fromDemo = false;
 
     if (config.anthropic.apiKey) {
       try {
         conceptsResult = await generateConcepts(geminiAnalysis, perfData);
       } catch (error: any) {
+        claudeError = error.message;
         console.warn('Claude concept generation failed:', error.message);
       }
+    } else {
+      claudeError = 'ANTHROPIC_API_KEY not configured';
     }
 
-    // Fallback: demo concepts
+    // Fallback: demo concepts. Only cache real Claude output — never demo —
+    // so a transient Claude failure can't poison the cache for 30 days.
     if (!conceptsResult) {
       console.log('Clone Winner: Using demo concepts (Claude unavailable)');
       const demo = generateDemoData(req.body.ad_name || 'Ad Creative', perfData);
       conceptsResult = demo.concepts;
+      fromDemo = true;
+    } else {
+      await ConceptCache.findOneAndUpdate(
+        { ad_id, date_range: dateRange },
+        {
+          ad_id,
+          date_range: dateRange,
+          concepts_json: conceptsResult,
+          created_at: new Date(),
+          expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+        },
+        { upsert: true, new: true }
+      );
     }
-
-    // Cache concepts for 30 days
-    await ConceptCache.findOneAndUpdate(
-      { ad_id, date_range: dateRange },
-      {
-        ad_id,
-        date_range: dateRange,
-        concepts_json: conceptsResult,
-        created_at: new Date(),
-        expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-      },
-      { upsert: true, new: true }
-    );
 
     return res.json({
       success: true,
@@ -306,6 +312,8 @@ router.post('/', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRe
         concepts: conceptsResult,
         winning_dna: conceptsResult.winning_dna || '',
         from_cache: false,
+        from_demo: fromDemo,
+        claude_error: claudeError,
       },
     });
 

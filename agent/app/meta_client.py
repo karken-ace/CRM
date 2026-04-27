@@ -10,11 +10,14 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 # Rate limit constants
-MAX_RETRIES = 3
-INITIAL_BACKOFF = 60        # seconds — Meta recommends waiting at least 1 minute
-BACKOFF_MULTIPLIER = 2      # exponential: 60s, 120s, 240s
-CACHE_TTL = 60              # seconds — cache API responses to reduce duplicate calls
-THROTTLE_THRESHOLD = 75     # start throttling at 75% usage
+# Meta rate limits are sustained — sleeping 60s+ rarely clears them, it just
+# blows past upstream HTTP timeouts and stacks multi-minute hangs on user-
+# initiated requests. Fail fast; let the caller (or scheduled sync) retry later.
+MAX_RETRIES = 1             # one quick retry, then surface the error
+INITIAL_BACKOFF = 5         # seconds between retry attempts
+BACKOFF_MULTIPLIER = 2      # 5s then 10s
+CACHE_TTL = 120             # seconds — cache GET responses to reduce duplicate calls
+THROTTLE_THRESHOLD = 95     # only preemptively throttle when truly near the limit
 
 class MetaAPIClient:
     """Client for interacting with Meta's Marketing API"""
@@ -82,7 +85,9 @@ class MetaAPIClient:
 
         # Proactive throttle: if Meta says we're near the limit, wait before calling
         if self._usage_pct >= THROTTLE_THRESHOLD:
-            wait = 30 if self._usage_pct < 90 else 60
+            # Brief wait — long enough to let Meta's rolling window decay,
+            # short enough not to stall user-facing requests.
+            wait = 5
             logger.warning(f"API usage at {self._usage_pct:.0f}%, throttling for {wait}s")
             time.sleep(wait)
 
@@ -153,7 +158,15 @@ class MetaAPIClient:
         raise last_error or Exception("Max retries exceeded")
 
     def _parse_usage_headers(self, response: requests.Response) -> None:
-        """Parse Meta's rate limit usage headers to track current usage percentage.
+        """Parse Meta's rate-limit usage headers.
+
+        x-business-use-case-usage entries:
+          - call_count       — raw integer count of calls in the rolling 1-hour window
+          - total_cputime    — % of allowed CPU time used (0–100, can briefly exceed 100)
+          - total_time       — % of allowed wall time used (0–100)
+          - estimated_time_to_regain_access — seconds until back under limit
+        Only the *_time fields are percentages. Mixing call_count via max() incorrectly
+        treats a count of 125 as "125%" and triggers an endless proactive-throttle loop.
         Ref: https://developers.facebook.com/docs/graph-api/overview/rate-limiting#ads-management
         """
         usage_header = response.headers.get("x-business-use-case-usage") or response.headers.get("x-app-usage")
@@ -165,13 +178,16 @@ class MetaAPIClient:
                 for _key, entries in usage_data.items():
                     if isinstance(entries, list) and entries:
                         entry = entries[0]
-                        self._usage_pct = max(
-                            entry.get("call_count", 0),
-                            entry.get("total_cputime", 0),
-                            entry.get("total_time", 0),
-                        )
+                        # Only the percentage fields are meaningful for proactive throttling.
+                        cputime_pct = float(entry.get("total_cputime", 0) or 0)
+                        time_pct = float(entry.get("total_time", 0) or 0)
+                        self._usage_pct = max(cputime_pct, time_pct)
                         if self._usage_pct >= THROTTLE_THRESHOLD:
-                            logger.warning(f"Meta API usage: {self._usage_pct:.0f}% (threshold: {THROTTLE_THRESHOLD}%)")
+                            recover = entry.get("estimated_time_to_regain_access", 0)
+                            logger.warning(
+                                f"Meta API usage: cputime={cputime_pct:.0f}% time={time_pct:.0f}% "
+                                f"(threshold {THROTTLE_THRESHOLD}%, recover in ~{recover}s)"
+                            )
                         break
         except (json.JSONDecodeError, TypeError, AttributeError):
             pass
@@ -274,7 +290,7 @@ class MetaAPIClient:
                     "actions,action_values,cost_per_action_type,"
                     "video_30_sec_watched_actions,video_p25_watched_actions,video_p50_watched_actions,"
                     "video_p75_watched_actions,video_p95_watched_actions,"
-                    "inline_link_clicks,outbound_clicks,landing_page_views,adset_id"
+                    "inline_link_clicks,outbound_clicks,adset_id"
                 )
                 insights_endpoint = (
                     f"{campaign_id}/insights"
@@ -386,8 +402,12 @@ class MetaAPIClient:
             Video source URL string, or None if unavailable
         """
         try:
-            data = self._make_request(f"{video_id}?fields=source,picture")
-            return data.get("source") or data.get("picture")
+            data = self._make_request(f"{video_id}?fields=source")
+            src = data.get("source")
+            # Meta only returns `source` when the token has download access (typically
+            # videos uploaded to THIS ad account). Reels / IG-shared videos return
+            # empty. Never fall back to `picture` — that's a JPG thumbnail, not a video.
+            return src if src else None
         except Exception as e:
             logger.error(f"Failed to get video source URL for {video_id}: {e}")
             return None
@@ -404,23 +424,60 @@ class MetaAPIClient:
             Dict with {video_id, source_url, thumbnail_url} or None
         """
         try:
-            creative = self._make_request(f"{creative_id}?fields=id,name,video_id,thumbnail_url,object_story_spec")
+            fields = (
+                "id,name,video_id,thumbnail_url,"
+                "object_story_spec{video_data{message,title,call_to_action,video_id,image_url}},"
+                "asset_feed_spec{videos{video_id,thumbnail_url},bodies{text},titles{text},"
+                "descriptions{text},call_to_action_types}"
+            )
+            creative = self._make_request(f"{creative_id}?fields={fields}")
+            # Check all three possible locations per Meta's AdCreative schema:
+            # - top-level video_id (direct video creatives)
+            # - object_story_spec.video_data.video_id (video page-post creatives)
+            # - asset_feed_spec.videos[*].video_id (Advantage+ / SHARE creatives)
             video_id = creative.get("video_id")
-
-            # Also check object_story_spec for video_id
+            oss = creative.get("object_story_spec") or {}
+            afs = creative.get("asset_feed_spec") or {}
             if not video_id:
-                video_id = creative.get("object_story_spec", {}).get("video_data", {}).get("video_id")
+                video_id = (oss.get("video_data") or {}).get("video_id")
+            if not video_id:
+                videos = afs.get("videos") or []
+                video_id = next((v.get("video_id") for v in videos if v.get("video_id")), None)
 
             if not video_id:
                 logger.warning(f"Creative {creative_id} has no video_id — may not be a video ad")
                 return None
 
+            # Collect ad copy so the analyzer has unique per-ad text even when
+            # the MP4 source isn't accessible via our token.
+            copy_bodies = [b.get("text") for b in (afs.get("bodies") or []) if b.get("text")]
+            copy_titles = [t.get("text") for t in (afs.get("titles") or []) if t.get("text")]
+            copy_descriptions = [d.get("text") for d in (afs.get("descriptions") or []) if d.get("text")]
+            ctas = afs.get("call_to_action_types") or []
+            vd_message = (oss.get("video_data") or {}).get("message")
+            vd_title = (oss.get("video_data") or {}).get("title")
+            if vd_message:
+                copy_bodies.insert(0, vd_message)
+            if vd_title:
+                copy_titles.insert(0, vd_title)
+
+            # Prefer the creative's primary thumbnail, fall back to the first
+            # asset_feed_spec video thumbnail. This is also the first-frame image.
+            thumb = creative.get("thumbnail_url")
+            if not thumb:
+                videos = afs.get("videos") or []
+                thumb = next((v.get("thumbnail_url") for v in videos if v.get("thumbnail_url")), None)
+
             source_url = self.get_video_source_url(video_id)
             return {
                 "video_id": video_id,
                 "source_url": source_url,
-                "thumbnail_url": creative.get("thumbnail_url"),
+                "thumbnail_url": thumb,
                 "creative_name": creative.get("name", ""),
+                "bodies": copy_bodies,
+                "titles": copy_titles,
+                "descriptions": copy_descriptions,
+                "ctas": ctas,
             }
         except Exception as e:
             logger.error(f"Failed to get creative video URL for {creative_id}: {e}")
@@ -454,7 +511,7 @@ class MetaAPIClient:
         # Ref: https://stackoverflow.com/questions/27801279/how-do-i-retrieve-thumbnail-from-facebook-ad-api
         creative_fields = (
             "id,name,thumbnail_url,image_url,image_hash,video_id,"
-            "object_type,effective_object_story_id,object_story_spec"
+            "object_type,effective_object_story_id,object_story_spec,asset_feed_spec"
         )
 
         # Batch fetch first (fast — 1 call for all creatives)
@@ -575,12 +632,43 @@ class MetaAPIClient:
             except Exception as e:
                 logger.warning(f"Image hash resolution failed: {e}")
 
+        # ── Video detection ──
+        # A creative is a video if ANY of these signals are present:
+        #   - object_type == "VIDEO"
+        #   - top-level video_id
+        #   - object_story_spec.video_data (direct video post)
+        #   - asset_feed_spec.videos (Advantage+ / dynamic creative video assets)
+        # Ref: https://developers.facebook.com/docs/marketing-api/reference/ad-creative/
+        for cid, data in result.items():
+            oss = data.get("object_story_spec", {}) or {}
+            afs = data.get("asset_feed_spec", {}) or {}
+            is_video = (
+                data.get("object_type") == "VIDEO"
+                or bool(data.get("video_id"))
+                or bool(oss.get("video_data"))
+                or bool(afs.get("videos"))
+            )
+            data["is_video"] = is_video
+            # Backfill video_id from nested specs so downstream Clone Winner can use it
+            if not data.get("video_id"):
+                nested_vid = (
+                    (oss.get("video_data") or {}).get("video_id")
+                    or next(
+                        (v.get("video_id") for v in (afs.get("videos") or []) if v.get("video_id")),
+                        None,
+                    )
+                )
+                if nested_vid:
+                    data["video_id"] = nested_vid
+
         # ── Cleanup ──
         thumb_count = sum(1 for d in result.values() if self._has_good_thumbnail(d))
-        logger.info(f"Thumbnail results: {thumb_count}/{len(result)} creatives have thumbnails")
+        video_count = sum(1 for d in result.values() if d.get("is_video"))
+        logger.info(f"Thumbnail results: {thumb_count}/{len(result)} thumbnails, {video_count}/{len(result)} videos")
         for cid in result:
             result[cid].pop("object_story_spec", None)
             result[cid].pop("effective_object_story_id", None)
+            result[cid].pop("asset_feed_spec", None)
 
         return result
 
@@ -638,7 +726,7 @@ class MetaAPIClient:
             "actions,action_values,cost_per_action_type,"
             "video_30_sec_watched_actions,video_p25_watched_actions,video_p50_watched_actions,"
             "video_p75_watched_actions,video_p95_watched_actions,"
-            "inline_link_clicks,outbound_clicks,landing_page_views,"
+            "inline_link_clicks,outbound_clicks,"
             "campaign_id,adset_id,ad_id"
         )
         endpoint = (
@@ -765,14 +853,25 @@ class MetaAPIClient:
             logger.error(traceback.format_exc())
             return []
 
+    def update_ad_status(self, ad_id: str, status: str) -> Dict[str, Any]:
+        """Update the status of a single Ad (ACTIVE, PAUSED, ARCHIVED, DELETED).
+
+        Meta endpoint is POST /{ad-id} with form-data status, same pattern as
+        ad sets. Ref: https://developers.facebook.com/docs/marketing-api/reference/adgroup#Updating
+        """
+        return self._post_status_update(ad_id, status, entity_label="ad")
+
     def update_ad_set_status(self, ad_set_id: str, status: str) -> Dict[str, Any]:
-        """Update the status of an ad set (ACTIVE, PAUSED, ARCHIVED)
-        
+        """Update the status of an ad set (ACTIVE, PAUSED, ARCHIVED).
+
         According to Meta's Marketing API documentation:
         https://developers.facebook.com/docs/marketing-api/reference/ad-campaign/
         Updates should use POST with form data, not PUT with JSON.
         """
-        endpoint = ad_set_id
+        return self._post_status_update(ad_set_id, status, entity_label="ad set")
+
+    def _post_status_update(self, entity_id: str, status: str, entity_label: str) -> Dict[str, Any]:
+        endpoint = entity_id
         # Meta API requires form data, not JSON for updates
         data = {
             "status": status
@@ -796,7 +895,7 @@ class MetaAPIClient:
             
         except requests.exceptions.HTTPError as e:
             # If Meta API returns an error, log it and re-raise
-            error_msg = f"Meta API error updating ad set {ad_set_id}: {e}"
+            error_msg = f"Meta API error updating {entity_label} {entity_id}: {e}"
             if hasattr(e, 'response') and e.response:
                 try:
                     error_data = e.response.json()

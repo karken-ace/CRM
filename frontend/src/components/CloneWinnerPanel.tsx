@@ -31,6 +31,9 @@ const CloneWinnerPanel: React.FC<CloneWinnerPanelProps> = ({
   const [selectedHook, setSelectedHook] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [fromCache, setFromCache] = useState(false);
+  const [fromDemo, setFromDemo] = useState(false);
+  const [claudeError, setClaudeError] = useState<string | null>(null);
+  const [sentBrief, setSentBrief] = useState<{ conceptIdx: number; text: string; copied: boolean } | null>(null);
 
   useEffect(() => {
     if (!isOpen || !agentId || !adId || !creativeId) return;
@@ -44,6 +47,9 @@ const CloneWinnerPanel: React.FC<CloneWinnerPanelProps> = ({
     setWinningDna('');
     setExpandedConcept(0);
     setSelectedHook(null);
+    setSentBrief(null);
+    setFromDemo(false);
+    setClaudeError(null);
 
     const fetchData = async () => {
       try {
@@ -70,6 +76,8 @@ const CloneWinnerPanel: React.FC<CloneWinnerPanelProps> = ({
           setConcepts(data.concepts);
           setWinningDna(data.winning_dna || data.concepts?.winning_dna || '');
           setFromCache(data.from_cache || false);
+          setFromDemo(data.from_demo || false);
+          setClaudeError(data.claude_error || null);
         }
       } catch (err: any) {
         if (!cancelled) {
@@ -89,16 +97,9 @@ const CloneWinnerPanel: React.FC<CloneWinnerPanelProps> = ({
     return () => { cancelled = true; };
   }, [isOpen, adId]);
 
-  const copyBrief = () => {
-    if (!concepts || selectedHook === null) {
-      showToast('Select a hook first', 'info');
-      return;
-    }
-    const concept = concepts.concepts?.[selectedHook] || concepts.concepts?.[0];
-    if (!concept) return;
-
-    const brief = `CLONE WINNER BRIEF
+  const buildBriefText = (concept: any): string => `CLONE WINNER BRIEF
 ==================
+Source ad: ${adName || '—'}
 Winning DNA: ${winningDna}
 
 CONCEPT: ${concept.angle}
@@ -119,11 +120,47 @@ ${(concept.text_overlays || []).map((o: any) => `[${o.timing}] ${o.text}`).join(
 
 CTA: ${concept.cta}`;
 
-    navigator.clipboard.writeText(brief);
-    showToast('Brief copied to clipboard', 'success');
+  const writeClipboard = async (text: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // fall through to textarea fallback
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
   };
 
-  const copyAllBriefs = () => {
+  const sendBrief = async () => {
+    if (!concepts || selectedHook === null) {
+      showToast('Select a hook first', 'info');
+      return;
+    }
+    const concept = concepts.concepts?.[selectedHook];
+    if (!concept) return;
+
+    const text = buildBriefText(concept);
+    const copied = await writeClipboard(text);
+    setSentBrief({ conceptIdx: selectedHook, text, copied });
+    showToast(copied ? 'Brief copied to clipboard' : 'Brief ready — use Copy below', copied ? 'success' : 'info');
+  };
+
+  const copyBrief = sendBrief;
+
+  const copyAllBriefs = async () => {
     if (!concepts?.concepts) return;
     const all = concepts.concepts.map((c: any, i: number) => `
 CONCEPT ${i + 1}: ${c.angle}
@@ -134,8 +171,10 @@ Voiceover: ${c.voiceover}
 CTA: ${c.cta}
 `).join('\n---\n');
 
-    navigator.clipboard.writeText(`CLONE WINNER — ${adName}\nWinning DNA: ${winningDna}\n\n${all}`);
-    showToast('All concepts copied to clipboard', 'success');
+    const text = `CLONE WINNER — ${adName}\nWinning DNA: ${winningDna}\n\n${all}`;
+    const copied = await writeClipboard(text);
+    setSentBrief({ conceptIdx: -1, text, copied });
+    showToast(copied ? 'All concepts copied to clipboard' : 'Brief ready — use Copy below', copied ? 'success' : 'info');
   };
 
   if (!isOpen) return null;
@@ -221,6 +260,19 @@ CTA: ${c.cta}
           {error && !loading && (
             <div className="p-4 bg-[#FEF2F2] border border-[#FECACA] rounded-xl text-[13px] text-[#DC2626] mb-4">
               {error}
+            </div>
+          )}
+
+          {/* Demo fallback banner — fires when Claude errored and concepts came from the demo template */}
+          {!loading && fromDemo && (
+            <div className="p-3 mb-4 rounded-xl border border-[#FDE68A] flex items-start gap-2" style={{ background: '#FFFBEB' }}>
+              <div className="text-[18px] shrink-0">⚠️</div>
+              <div className="flex-1 min-w-0">
+                <div className="text-[13px] font-bold text-[#92400E]">Showing demo concepts — Claude didn't run for this ad</div>
+                <div className="text-[12px] text-[#92400E] mt-[2px] break-words">
+                  {claudeError || 'ANTHROPIC_API_KEY not configured or request failed. Fix the key and re-open this panel to generate real concepts.'}
+                </div>
+              </div>
             </div>
           )}
 
@@ -344,6 +396,60 @@ CTA: ${c.cta}
                         </div>
                       );
                     })}
+                  </div>
+                </div>
+              )}
+
+              {/* Sent Brief confirmation — appears after clicking "Send to team" */}
+              {sentBrief && (
+                <div className="mb-5 rounded-xl border border-[#BBF7D0] overflow-hidden" style={{ background: 'linear-gradient(135deg, #F0FDF4, #ECFDF5)' }}>
+                  <div className="flex items-center justify-between px-4 py-3 border-b border-[#BBF7D0]">
+                    <div className="flex items-center gap-2">
+                      <div className="w-6 h-6 rounded-full bg-[#16A34A] text-white flex items-center justify-center text-[12px] font-bold">✓</div>
+                      <div>
+                        <div className="text-[13px] font-bold text-[#111110]">
+                          {sentBrief.conceptIdx >= 0 ? `Concept ${sentBrief.conceptIdx + 1} brief ready` : 'All concepts ready'}
+                        </div>
+                        <div className="text-[11px] text-[#15803D]">
+                          {sentBrief.copied ? 'Copied to clipboard — paste into Slack, Notion, or email' : 'Use the Copy button below to copy the brief'}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => setSentBrief(null)}
+                      className="text-[11px] text-[#6B6A66] bg-transparent border-none cursor-pointer px-2 py-1 hover:text-[#111110]"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                  <pre className="px-4 py-3 text-[11.5px] leading-[1.55] text-[#111110] max-h-[260px] overflow-auto whitespace-pre-wrap font-mono bg-white border-t border-[#BBF7D0]">
+{sentBrief.text}
+                  </pre>
+                  <div className="flex gap-2 px-4 py-3 bg-white border-t border-[#BBF7D0]">
+                    <button
+                      onClick={async () => {
+                        const ok = await writeClipboard(sentBrief.text);
+                        setSentBrief({ ...sentBrief, copied: ok });
+                        showToast(ok ? 'Copied' : 'Copy failed — select text above manually', ok ? 'success' : 'error');
+                      }}
+                      className="py-[7px] px-3 rounded-lg text-[12px] font-semibold cursor-pointer bg-[#7C3AED] border-none text-white hover:bg-[#6D28D9]"
+                    >
+                      📋 Copy brief
+                    </button>
+                    <button
+                      onClick={() => {
+                        const blob = new Blob([sentBrief.text], { type: 'text/plain' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `clone-winner-brief-${(adName || 'ad').replace(/\W+/g, '-')}.txt`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="py-[7px] px-3 rounded-lg text-[12px] font-semibold cursor-pointer bg-[#F7F7F5] border border-[#E8E7E3] text-[#111110] hover:bg-[#EFEEEB]"
+                    >
+                      ⬇ Download .txt
+                    </button>
                   </div>
                 </div>
               )}

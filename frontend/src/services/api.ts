@@ -172,6 +172,10 @@ class ApiService {
     return this.api.put(`/meta/adsets/${adsetId}/status?agent_id=${agentId}`, { status });
   }
 
+  async updateAdStatus(agentId: string, adId: string, status: 'ACTIVE' | 'PAUSED' | 'ARCHIVED'): Promise<{ data: any }> {
+    return this.api.put(`/meta/ads/${adId}/status?agent_id=${agentId}`, { status });
+  }
+
   async getCampaignOptimization(agentId: string, campaignId: string): Promise<{ data: any }> {
     return this.api.get(`/meta/optimization/${campaignId}?agent_id=${agentId}`);
   }
@@ -318,11 +322,12 @@ class ApiService {
     });
   }
 
-  async analyzeCreative(agentId: string, creativeData: any, campaignContext?: any): Promise<{ data: any }> {
+  async analyzeCreative(agentId: string, creativeData: any, campaignContext?: any, currency?: string | null): Promise<{ data: any }> {
     return this.api.post('/api/optimization-insights/creative-analysis', {
       agent_id: agentId,
       creative_data: creativeData,
       campaign_context: campaignContext,
+      currency: currency || undefined,
     });
   }
 

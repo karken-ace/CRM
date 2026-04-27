@@ -317,12 +317,23 @@ def get_hierarchical_campaigns(date_preset: str = "last_30d"):
     """
     try:
         campaigns = meta_client.get_campaigns_detailed(limit=100, date_preset=date_preset)
-        
-        # Format the response in a clean hierarchical structure
-        hierarchical_data = {
+
+        # The ad account's billing currency drives how Meta returns spend values
+        # in `insights`. Surface it so the frontend can render with the correct
+        # symbol instead of a hardcoded "$".
+        # Ref: https://developers.facebook.com/docs/marketing-api/reference/ad-account/
+        currency = None
+        try:
+            account_info = meta_client.get_ad_account_info() or {}
+            currency = account_info.get("currency")
+        except Exception as e:
+            logger.warning(f"Could not fetch ad account currency: {e}")
+
+        return {
             "status": "success",
             "data": {
                 "campaigns": campaigns,
+                "currency": currency,
                 "summary": {
                     "total_campaigns": len(campaigns),
                     "total_ad_sets": sum(len(campaign.get("ad_sets", [])) for campaign in campaigns),
@@ -334,8 +345,6 @@ def get_hierarchical_campaigns(date_preset: str = "last_30d"):
                 "last_updated": datetime.utcnow().isoformat() + "Z"
             }
         }
-        
-        return hierarchical_data
     except Exception as e:
         return {"status": "error", "message": f"Failed to get hierarchical campaigns: {str(e)}"}
 
@@ -637,6 +646,7 @@ def get_creative_thumbnails_endpoint(request: CreativeThumbnailsRequest):
                 "video_id": data.get("video_id"),
                 "object_type": data.get("object_type"),
                 "image_hash": data.get("image_hash"),
+                "is_video": bool(data.get("is_video")),
             }
 
         return {"status": "success", "thumbnails": result}
@@ -733,6 +743,126 @@ class CloneAnalyzeRequest(BaseModel):
     creative_id: str
 
 
+def _analyze_from_copy_and_thumbnail(creative_id: str, video_info: Dict[str, Any]) -> Dict[str, Any]:
+    """Fallback analysis when Meta doesn't expose the MP4 source.
+
+    Feeds Gemini the first-frame thumbnail plus the ad's unique copy (bodies,
+    titles, CTAs) and asks for the same structured JSON shape. Each ad's copy
+    and thumbnail differ, so the output is unique per ad.
+
+    Ref: https://ai.google.dev/gemini-api/docs/vision — Gemini accepts images
+    inline for multimodal analysis.
+    """
+    import requests as req_lib
+
+    thumbnail_url = video_info.get("thumbnail_url")
+    bodies = video_info.get("bodies") or []
+    titles = video_info.get("titles") or []
+    descriptions = video_info.get("descriptions") or []
+    ctas = video_info.get("ctas") or []
+    creative_name = video_info.get("creative_name", "")
+
+    copy_block = []
+    if titles:
+        copy_block.append("HEADLINES:\n" + "\n".join(f"- {t}" for t in titles[:5]))
+    if bodies:
+        copy_block.append("BODY COPY:\n" + "\n".join(f"- {b}" for b in bodies[:5]))
+    if descriptions:
+        copy_block.append("DESCRIPTIONS:\n" + "\n".join(f"- {d}" for d in descriptions[:3]))
+    if ctas:
+        copy_block.append("CTAs: " + ", ".join(ctas))
+    copy_text = "\n\n".join(copy_block) or "(no copy available)"
+
+    prompt = f"""Analyze this video ad based on its first-frame thumbnail and its
+advertiser-supplied copy. The raw MP4 isn't accessible, so infer visual, audio,
+pacing, and storyboard details from the thumbnail plus the copy below.
+
+=== AD COPY ===
+{copy_text}
+
+=== CREATIVE NAME ===
+{creative_name or '(unnamed)'}
+
+Return ONLY valid JSON with this EXACT structure (same as a full video analysis):
+{{
+  "transcript": "<best-guess VO reconstructed from the copy, 2-4 sentences>",
+  "storyboard": [
+    {{ "time": "0-3s", "visual": "<inferred opening shot>", "audio": "<inferred hook VO>" }},
+    {{ "time": "3-10s", "visual": "<inferred mid>", "audio": "<inferred mid VO>" }},
+    {{ "time": "10-20s", "visual": "<inferred later>", "audio": "<inferred VO>" }},
+    {{ "time": "20-25s", "visual": "<inferred end>", "audio": "<inferred CTA>" }}
+  ],
+  "hook": {{
+    "type": "problem_statement | bold_claim | question | demonstration | social_proof",
+    "script": "<hook line drawn from the strongest headline/body>",
+    "visual": "<what the thumbnail shows in first 3s>",
+    "pain_point_or_desire": "<the specific feeling the ad targets>"
+  }},
+  "text_overlays": [
+    {{ "text": "<likely on-screen text from headlines>", "purpose": "<why this works sound-off>" }}
+  ],
+  "cta": {{
+    "text": "<the CTA wording>",
+    "timing": "<when CTA likely appears>",
+    "friction_level": "low | medium | high"
+  }},
+  "marketing_psychology": {{
+    "primary_mechanism": "<the one core reason this ad converts>",
+    "psychological_triggers": ["<trigger 1>", "<trigger 2>"],
+    "winning_formula": "<one paragraph on why this works, tailored to THIS copy>"
+  }},
+  "format": {{
+    "style": "ugc | polished | talking_head | b_roll | animation",
+    "pacing": "slow | medium | fast",
+    "duration_seconds": 20,
+    "product_first_appears_at": 3
+  }}
+}}
+Tailor every field to the specific copy and thumbnail — do NOT output generic boilerplate."""
+
+    try:
+        import google.generativeai as genai
+    except ImportError:
+        return {"status": "error", "message": "google-generativeai not installed"}
+
+    gemini_key = os.environ.get("GEMINI_API_KEY") or config.get("gemini_api", {}).get("api_key", "")
+    if not gemini_key:
+        return {"status": "error", "message": "GEMINI_API_KEY not configured"}
+
+    genai.configure(api_key=gemini_key)
+    model = genai.GenerativeModel("gemini-2.5-flash")
+
+    parts: List[Any] = [prompt]
+    if thumbnail_url:
+        try:
+            img_resp = req_lib.get(thumbnail_url, timeout=30)
+            img_resp.raise_for_status()
+            parts.insert(0, {"mime_type": "image/jpeg", "data": img_resp.content})
+        except Exception as e:
+            logger.warning(f"Thumbnail fetch failed for fallback analysis: {e}")
+
+    try:
+        response = model.generate_content(parts)
+        response_text = response.text.strip()
+        if response_text.startswith("```"):
+            response_text = response_text.split("\n", 1)[1] if "\n" in response_text else response_text[3:]
+        if response_text.endswith("```"):
+            response_text = response_text[:-3]
+        analysis = json.loads(response_text.strip())
+        return {
+            "status": "success",
+            "creative_id": creative_id,
+            "video_id": video_info.get("video_id"),
+            "creative_name": creative_name,
+            "analysis": analysis,
+            "mode": "copy_and_thumbnail",  # signals degraded mode vs full video
+        }
+    except json.JSONDecodeError as e:
+        return {"status": "error", "message": f"Gemini returned invalid JSON: {str(e)}"}
+    except Exception as e:
+        return {"status": "error", "message": f"Gemini copy-based analysis failed: {str(e)}"}
+
+
 @app.post("/meta/creatives/clone-analyze")
 def clone_analyze_creative(request: CloneAnalyzeRequest):
     """Analyze a video ad creative using Google Gemini 2.5 Flash.
@@ -748,16 +878,23 @@ def clone_analyze_creative(request: CloneAnalyzeRequest):
         if not meta_client.test_connection():
             return {"status": "error", "message": "Meta API connection failed"}
 
-        # Step 1: Get video URL from creative
+        # Step 1: Get creative metadata (video_id + source URL when available +
+        # ad copy as fallback context).
         video_info = meta_client.get_creative_video_url(creative_id)
-        if not video_info or not video_info.get("source_url"):
+        if not video_info or not video_info.get("video_id"):
             return {
                 "status": "error",
-                "message": f"Could not get video URL for creative {creative_id}. This may not be a video ad.",
+                "message": f"Creative {creative_id} is not a video ad.",
             }
 
-        video_url = video_info["source_url"]
+        video_url = video_info.get("source_url")
         video_id = video_info["video_id"]
+
+        # If Meta doesn't expose the MP4 source (typical for IG Reels / SHARE
+        # creatives), fall back to thumbnail + ad copy analysis so each ad still
+        # gets a unique Gemini-generated breakdown.
+        if not video_url:
+            return _analyze_from_copy_and_thumbnail(creative_id, video_info)
 
         # Step 2: Download video to temp file
         import tempfile
@@ -1010,10 +1147,56 @@ def update_adset_status(adset_id: str, status_data: AdSetStatusUpdate):
                 error_details = e.response.text if hasattr(e.response, 'text') else error_details
         
         return {
-            "status": "error", 
+            "status": "error",
             "message": f"Failed to update ad set {adset_id} status: {error_message}",
             "error_details": error_details
         }
+
+
+class AdStatusUpdate(BaseModel):
+    status: str
+
+
+@app.put("/meta/ads/{ad_id}/status")
+def update_ad_status_endpoint(ad_id: str, status_data: AdStatusUpdate):
+    """Update the status of a single Ad (not an ad set).
+
+    Ref: https://developers.facebook.com/docs/marketing-api/reference/adgroup#Updating
+    """
+    try:
+        if not meta_client.test_connection():
+            return {"status": "error", "message": "Meta API connection failed"}
+
+        status = status_data.status
+        if status not in ("ACTIVE", "PAUSED", "ARCHIVED", "DELETED"):
+            return {"status": "error", "message": "Invalid status. Must be ACTIVE, PAUSED, ARCHIVED, or DELETED"}
+
+        result = meta_client.update_ad_status(ad_id, status)
+        return {
+            "status": "success",
+            "message": f"Ad {ad_id} status updated to {status}",
+            "ad_id": ad_id,
+            "new_status": status,
+            "data": result,
+        }
+    except Exception as e:
+        error_message = str(e)
+        error_details = str(e)
+        if isinstance(e, requests.exceptions.HTTPError) and hasattr(e, 'response'):
+            try:
+                err = e.response.json().get('error', {})
+                error_message = err.get('message', error_message)
+                error_details = f"Meta API Error {err.get('code', '')}: {err.get('message', '')}"
+                if 'error_subcode' in err:
+                    error_details += f" (Subcode: {err['error_subcode']})"
+            except Exception:
+                error_details = getattr(e.response, 'text', error_details)
+        return {
+            "status": "error",
+            "message": f"Failed to update ad {ad_id} status: {error_message}",
+            "error_details": error_details,
+        }
+
 
 @app.put("/meta/adsets/{adset_id}/budget")
 def update_adset_budget(adset_id: str, budget_data: AdSetBudgetUpdate):
