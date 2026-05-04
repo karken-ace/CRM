@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 MAX_RETRIES = 1             # one quick retry, then surface the error
 INITIAL_BACKOFF = 5         # seconds between retry attempts
 BACKOFF_MULTIPLIER = 2      # 5s then 10s
-CACHE_TTL = 120             # seconds — cache GET responses to reduce duplicate calls
+CACHE_TTL = 600             # 10 min — repeat hierarchical fetches in a UI session must hit cache
 THROTTLE_THRESHOLD = 95     # only preemptively throttle when truly near the limit
 
 class MetaAPIClient:

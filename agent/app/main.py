@@ -1,6 +1,7 @@
 import asyncio
 import os
 import json
+import logging
 import time
 import sys
 from datetime import datetime
@@ -8,6 +9,8 @@ from typing import Any, Dict, List, Optional
 from pathlib import Path
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
+
+logger = logging.getLogger(__name__)
 
 import httpx
 import requests
@@ -247,8 +250,11 @@ async def sync_meta_data_loop():
             except Exception as e:
                 print(f"Failed to sync Meta data: {e}")
             
-            # Wait 5 minutes before next sync
-            await asyncio.sleep(300)
+            # Wait 30 minutes before next sync. Meta's "development_access" tier
+            # gives a tight rolling-1h budget for ads_management; combined with
+            # user-driven hierarchical fetches, syncing every 5 min was draining
+            # the budget and starving the UI.
+            await asyncio.sleep(1800)
 
 
 @app.on_event("startup")
