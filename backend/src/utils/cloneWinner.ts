@@ -50,6 +50,12 @@ Use this as your "Success Blueprint."
 ROAS: {roas}x  |  Hook rate: {hook_rate}%  |  Hold rate: {hold_rate}%
 Top converting audience: {top_audience}
 
+The source video is approximately {source_duration_seconds} seconds long. Each
+generated concept's visual_script MUST cover the same total duration as the
+source — do not compress a 60-second ad into 25 seconds, and do not pad an
+8-second ad to 25 seconds. Use real seconds in each "time" field that match
+the source's pacing.
+
 Generate 5 new video concepts that retain the "Winning DNA" of the original
 while testing different narrative angles.
 
@@ -65,16 +71,14 @@ Return ONLY valid JSON. No preamble, no markdown:
         "verbal": "<exact words spoken in seconds 0-3>"
       },
       "visual_script": [
-        { "time": "0-3s", "scene": "<description>" },
-        { "time": "3-10s", "scene": "<description>" },
-        { "time": "10-20s", "scene": "<description>" },
-        { "time": "20-25s", "scene": "<description>" }
+        { "time": "<start>-<end>s", "scene": "<description>" }
       ],
       "voiceover": "<full script — conversational, sounds like a real person, not corporate>",
       "text_overlays": [
         { "text": "<on-screen text>", "timing": "<when it appears>" }
       ],
-      "cta": "<direct, low-friction closing line>"
+      "cta": "<direct, low-friction closing line>",
+      "duration_seconds": <total length, matching the source>
     }
   ]
 }
@@ -82,7 +86,7 @@ Return ONLY valid JSON. No preamble, no markdown:
 CONSTRAINTS:
 - Preserve the winning mechanism exactly — change the angle, not the formula
 - Every script must sound like a real person talking, not an ad
-- Keep each concept under 25 seconds
+- Each concept's total length MUST match the source video's duration ({source_duration_seconds}s)
 - Make the 5 concepts distinct enough to function as separate A/B tests`;
 
 export async function generateConcepts(
@@ -94,12 +98,21 @@ export async function generateConcepts(
     throw new Error('ANTHROPIC_API_KEY not configured');
   }
 
+  // Pull the source video's actual duration from the Gemini analysis so we
+  // can pin generated concepts to the same length. Falls back to "unspecified"
+  // when missing — Claude will still try to match pacing from the analysis.
+  const sourceDuration = (geminiAnalysis as any)?.format?.duration_seconds;
+  const sourceDurationLabel = (typeof sourceDuration === 'number' && sourceDuration > 0)
+    ? String(sourceDuration)
+    : 'unspecified — match the pacing implied by the source storyboard';
+
   const prompt = CONCEPT_GENERATOR_PROMPT
     .replace('{gemini_analysis_json}', JSON.stringify(geminiAnalysis, null, 2))
     .replace('{roas}', (performance.roas || 0).toFixed(1))
     .replace('{hook_rate}', String(Math.round(performance.hook_rate || 0)))
     .replace('{hold_rate}', String(Math.round(performance.hold_rate || 0)))
-    .replace('{top_audience}', performance.top_audience || 'Not available');
+    .replace('{top_audience}', performance.top_audience || 'Not available')
+    .replace(/\{source_duration_seconds\}/g, sourceDurationLabel);
 
   // Try up to 2 times (initial + 1 retry with stricter prompt)
   for (let attempt = 0; attempt < 2; attempt++) {

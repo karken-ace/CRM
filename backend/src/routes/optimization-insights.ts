@@ -81,10 +81,22 @@ router.post('/analyze', authenticate, requireRoles('USER', 'ADMIN'), async (req:
       return res.status(403).json({ detail: 'Access denied' });
     }
     
-    // Fetch campaign and ad sets data from agent
-    const agentUrl = `${config.agent.baseUrl}/meta/campaigns/${campaign_id}/adsets?date_preset=last_30d`;
-    const response = await axios.get(agentUrl, { timeout: 15000 });
-    const adSets = response.data?.ad_sets || response.data?.data || [];
+    // Fetch ad sets from the hierarchical endpoint instead of the per-campaign
+    // /adsets endpoint. The hierarchical fetch is cached for 5 minutes (L2),
+    // already runs as part of every dashboard load, and contains identical
+    // ad-set data nested under each campaign. The per-campaign endpoint hits
+    // a different cache key and ends up making a fresh Meta call every time —
+    // which is the main reason this route returned zero recommendations
+    // whenever Meta was rate-limited (the rate-limit cycle the dashboard
+    // itself triggers).
+    const agentUrl = `${config.agent.baseUrl}/meta/campaigns/hierarchical?date_preset=last_30d`;
+    const response = await axios.get(agentUrl, { timeout: 60000 });
+    const allCampaigns = response.data?.hierarchical_structure?.campaigns
+      || response.data?.data?.campaigns
+      || response.data?.campaigns
+      || [];
+    const matchingCampaign = allCampaigns.find((c: any) => c.id === campaign_id);
+    const adSets = matchingCampaign?.ad_sets || [];
 
     if (adSets.length === 0) {
       return res.json({

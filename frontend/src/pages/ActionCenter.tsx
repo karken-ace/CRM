@@ -6,6 +6,7 @@ import { useDateRange } from '../contexts/DateRangeContext';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { showToast } from '../components/Toast';
 import { useCreativeThumbnails } from '../hooks/useCreativeThumbnails';
+import { Skeleton, MetricCardSkeleton, StatusCardSkeleton, FunnelSkeleton, ActionCardSkeleton, CreativeCardSkeleton, repeat } from '../components/Skeleton';
 
 /* ─── Sparkline Component ────────────────────────────────────────────────── */
 
@@ -138,6 +139,7 @@ const ActionCenter: React.FC = () => {
     try { localStorage.setItem('aces_ac_campaign', id); } catch {}
   };
   const [loading, setLoading] = useState(true);
+  const [optimizationLoading, setOptimizationLoading] = useState(false);
   const [error, setError] = useState('');
   const [expandedAction, setExpandedAction] = useState<string | null>(null);
   const [confirmedActions, setConfirmedActions] = useState<Record<string, string>>(() => {
@@ -166,78 +168,84 @@ const ActionCenter: React.FC = () => {
   } | null>(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
 
-  // Fetch all data
+  // Fetch all data — progressive rendering: unblock the page as soon as the
+  // critical campaigns query lands, then stream secondary sections in the
+  // background. The previous version awaited a single Promise.allSettled that
+  // included the per-campaign optimization fan-out, which kept the spinner up
+  // for ~10–15s on accounts with multiple active campaigns.
   useEffect(() => {
     if (!selectedAgent) { setLoading(false); return; }
     const fetchData = async () => {
       setLoading(true);
+      setOptimizationLoading(false);
       try {
         const campaignsRes = await apiService.getHierarchicalCampaigns(selectedAgent.id, datePreset);
         const rawData = campaignsRes.data;
         const campaignList = rawData?.data?.campaigns || rawData?.campaigns || [];
         setCampaigns(campaignList);
+        setLoading(false);
 
-        // Find all campaigns that have ad sets with performance data
         const campaignsWithData = campaignList.filter((c: any) =>
           (c.ad_sets || []).some((as: any) => as.performance_metrics?.spend)
         );
         const primaryCampaign = campaignsWithData[0] || campaignList[0];
 
-        // Run optimization analysis against ALL campaigns with data (merge recommendations)
-        const optPromises = campaignsWithData.length > 0
-          ? campaignsWithData.map((c: any) =>
-              apiService.runOptimizationAnalysis(selectedAgent.id, c.id, ['all'], false).catch(() => null)
-            )
-          : [];
+        // Background fetches — each updates its own slice of state independently.
+        apiService.getNotifications(selectedAgent.id)
+          .then(res => {
+            const notifs = res.data;
+            setNotifications(Array.isArray(notifs) ? notifs : []);
+          })
+          .catch(() => {});
 
-        const [notifRes, dailyRes, ageRes, pixelRes, ...optResults] = await Promise.allSettled([
-          apiService.getNotifications(selectedAgent.id),
-          primaryCampaign ? apiService.getDailyBreakdown(selectedAgent.id, primaryCampaign.id, datePreset) : Promise.resolve({ data: {} }),
-          primaryCampaign ? apiService.getAgeGenderBreakdown(selectedAgent.id, primaryCampaign.id, datePreset) : Promise.resolve({ data: {} }),
-          apiService.getPixelQuality(selectedAgent.id),
-          ...optPromises,
-        ]);
+        if (primaryCampaign) {
+          apiService.getDailyBreakdown(selectedAgent.id, primaryCampaign.id, datePreset)
+            .then(res => setDailyData(res.data?.daily_data || []))
+            .catch(() => {});
 
-        // Merge optimization recommendations from all campaigns
-        const allRecommendations: any[] = [];
-        let mergedSummary: any = {};
-        for (const optRes of optResults) {
-          if (optRes.status === 'fulfilled' && optRes.value?.data) {
-            const data = optRes.value.data;
-            const recs = data?.recommendations || data?.results?.recommendations || [];
-            allRecommendations.push(...recs);
-            if (data?.summary) {
-              mergedSummary = {
-                ...mergedSummary,
-                total_estimated_savings: (mergedSummary.total_estimated_savings || 0) + (data.summary.total_estimated_savings || 0),
-                total_estimated_revenue_increase: (mergedSummary.total_estimated_revenue_increase || 0) + (data.summary.total_estimated_revenue_increase || 0),
-                critical_issues: (mergedSummary.critical_issues || 0) + (data.summary.critical_issues || 0),
-                opportunities: (mergedSummary.opportunities || 0) + (data.summary.opportunities || 0),
-              };
+          apiService.getAgeGenderBreakdown(selectedAgent.id, primaryCampaign.id, datePreset)
+            .then(res => setAgeGenderData(res.data?.breakdowns || []))
+            .catch(() => {});
+        }
+
+        apiService.getPixelQuality(selectedAgent.id)
+          .then(res => setPixelData(res.data?.data || null))
+          .catch(() => {});
+
+        if (campaignsWithData.length > 0) {
+          setOptimizationLoading(true);
+          const optPromises = campaignsWithData.map((c: any) =>
+            apiService.runOptimizationAnalysis(selectedAgent.id, c.id, ['all'], false).catch(() => null)
+          );
+          Promise.allSettled(optPromises).then(optResults => {
+            const allRecommendations: any[] = [];
+            let mergedSummary: any = {};
+            for (const optRes of optResults) {
+              if (optRes.status === 'fulfilled' && optRes.value?.data) {
+                const data = optRes.value.data;
+                const recs = data?.recommendations || data?.results?.recommendations || [];
+                allRecommendations.push(...recs);
+                if (data?.summary) {
+                  mergedSummary = {
+                    ...mergedSummary,
+                    total_estimated_savings: (mergedSummary.total_estimated_savings || 0) + (data.summary.total_estimated_savings || 0),
+                    total_estimated_revenue_increase: (mergedSummary.total_estimated_revenue_increase || 0) + (data.summary.total_estimated_revenue_increase || 0),
+                    critical_issues: (mergedSummary.critical_issues || 0) + (data.summary.critical_issues || 0),
+                    opportunities: (mergedSummary.opportunities || 0) + (data.summary.opportunities || 0),
+                  };
+                }
+              }
             }
-          }
+            if (allRecommendations.length > 0) {
+              setOptimization({ recommendations: allRecommendations, summary: mergedSummary });
+            }
+            setOptimizationLoading(false);
+          });
         }
-        if (allRecommendations.length > 0) {
-          setOptimization({ recommendations: allRecommendations, summary: mergedSummary });
-        }
-
-        if (notifRes.status === 'fulfilled') {
-          const notifs = notifRes.value.data;
-          setNotifications(Array.isArray(notifs) ? notifs : []);
-        }
-        if (dailyRes.status === 'fulfilled') {
-          const dd = dailyRes.value.data?.daily_data || [];
-          setDailyData(dd);
-        }
-        if (ageRes.status === 'fulfilled') {
-          const bd = ageRes.value.data?.breakdowns || [];
-          setAgeGenderData(bd);
-        }
-        if (pixelRes.status === 'fulfilled') {
-          setPixelData(pixelRes.value.data?.data || null);
-        }
-      } catch { setError('Failed to fetch data'); }
-      finally { setLoading(false); }
+      } catch {
+        setError('Failed to fetch data');
+        setLoading(false);
+      }
     };
     fetchData();
   }, [selectedAgent, datePreset]);
@@ -446,17 +454,30 @@ const ActionCenter: React.FC = () => {
     : new Set(activeCampaigns.flatMap(c => (c.ad_sets || []).map((as: any) => as.id)));
 
   const actionItems = (() => {
+    // Merge both sources. The previous logic used an exclusive-OR gate that
+    // dropped every detector recommendation as soon as any notification existed,
+    // so the page only ever showed one item.
+    const priorityRank: Record<string, number> = { CRITICAL: 0, HIGH: 1, OPPORTUNITY: 2, MEDIUM: 3, LOW: 4 };
     const items: any[] = [];
-    for (const n of notifications) items.push({ id: n.id, source: 'notification', ...n });
-    if (items.length === 0) {
-      for (const rec of recommendations.slice(0, 8)) items.push({ id: rec.id, source: 'recommendation', ...rec });
-    }
-    return items
+    for (const n of notifications) items.push({ ...n, source: 'notification' as const });
+    for (const rec of recommendations) items.push({ ...rec, source: 'recommendation' as const });
+
+    const seen = new Set<string>();
+    const unique = items.filter(i => {
+      if (!i.id || seen.has(i.id)) return false;
+      seen.add(i.id);
+      return true;
+    });
+
+    unique.sort((a, b) => (priorityRank[a.priority] ?? 99) - (priorityRank[b.priority] ?? 99));
+
+    return unique
       .filter(item => !dismissedActions.has(item.id))
       .filter(item => {
         if (!activeAdSetIds) return true; // "all" selected
         return !item.related_entity_id || activeAdSetIds.has(item.related_entity_id);
-      });
+      })
+      .slice(0, 12);
   })();
 
   // ── Action handlers ────────────────────────────────────────────
@@ -485,9 +506,39 @@ const ActionCenter: React.FC = () => {
   };
 
   if (loading) {
+    // Skeleton layout mirroring the real page so users see the shape of the
+    // dashboard immediately. No spinning indicator, no layout shift when
+    // real data lands.
     return (
-      <div className="flex justify-center items-center min-h-[400px]">
-        <div className="w-8 h-8 rounded-full border-2 border-[#111110] border-t-transparent animate-spin" />
+      <div>
+        <div className="flex items-center gap-3 mb-5">
+          <Skeleton width={220} height={38} rounded="10px" />
+          <Skeleton width={140} height={12} />
+        </div>
+        <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-[14px]">Your Numbers</div>
+        <div className="grid grid-cols-5 gap-3 mb-8">
+          {repeat(5, i => <MetricCardSkeleton key={i} />)}
+        </div>
+        <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-[14px]">Account Status</div>
+        <div className="grid grid-cols-3 gap-3 mb-8">
+          {repeat(6, i => <StatusCardSkeleton key={i} />)}
+        </div>
+        <div className="grid grid-cols-2 gap-5 mb-8">
+          <div>
+            <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-[14px]">Funnel</div>
+            <FunnelSkeleton />
+          </div>
+          <div>
+            <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-[14px]">Top Creatives</div>
+            <div className="flex flex-col gap-3">
+              {repeat(3, i => <CreativeCardSkeleton key={i} />)}
+            </div>
+          </div>
+        </div>
+        <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-[14px]">Actions Needed</div>
+        <div className="flex flex-col gap-[10px]">
+          {repeat(3, i => <ActionCardSkeleton key={i} />)}
+        </div>
       </div>
     );
   }
@@ -722,14 +773,22 @@ const ActionCenter: React.FC = () => {
       </div>
 
       {/* ── Section 4: Actions Needed ─────────────────────────── */}
-      {actionItems.length > 0 && (
+      {(actionItems.length > 0 || optimizationLoading) && (
         <>
           <div className="flex items-center justify-between mb-[14px] mt-8">
             <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8]">Actions Needed</div>
             <div className="text-[12px] font-semibold text-[#6B6A66]">
-              {actionItems.length} items · estimated impact <b className="text-[#111110]">+${Math.round(totalEstImpact)}/day</b>
+              {actionItems.length > 0
+                ? <>{actionItems.length} items · estimated impact <b className="text-[#111110]">+${Math.round(totalEstImpact)}/day</b>{optimizationLoading && <span className="ml-2 text-[#AEADA8]">· finding more…</span>}</>
+                : <span className="text-[#AEADA8]">Looking for opportunities…</span>}
             </div>
           </div>
+          {actionItems.length === 0 && optimizationLoading && (
+            <div className="bg-white border border-[#E8E7E3] rounded-[14px] px-5 py-[18px] flex items-center gap-3">
+              <div className="w-4 h-4 rounded-full border-2 border-[#AEADA8] border-t-transparent animate-spin" />
+              <div className="text-[13px] text-[#6B6A66]">Analyzing campaigns for budget waste, creative fatigue, and scaling opportunities…</div>
+            </div>
+          )}
           <div className="flex flex-col gap-[10px]">
             {actionItems.map((item) => {
               const sev = item.source === 'recommendation' ? getSeverity(item) : (item.type || 'info');

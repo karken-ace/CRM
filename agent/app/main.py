@@ -175,18 +175,23 @@ async def post(client: httpx.AsyncClient, path: str, json: Dict[str, Any] | None
 
 
 async def heartbeat_loop():
+    """Periodically pings the backend so it knows the agent is alive.
+
+    The previous version reloaded `meta_config.json` from disk on every
+    heartbeat, which (a) spammed the log with `Config reloaded:` lines
+    and (b) was wasted I/O — config rarely changes mid-run, and the
+    on_startup hook already validates it. Per-account credentials are
+    still hot-reloaded by the CredentialFileHandler watcher on file
+    change. If meta_config.json itself changes, the operator restarts
+    the agent.
+    """
     async with httpx.AsyncClient() as client:
         while True:
             try:
-                # Reload config before each heartbeat
-                if not reload_config():
-                    print("ERROR: Invalid credentials detected. Stopping heartbeat loop.")
-                    break
-                    
                 await post(client, f"/api/agents/{current_agent_id}/heartbeat", {"message": "ok"})
             except Exception as e:
                 print(f"Heartbeat error: {e}")
-            await asyncio.sleep(30)
+            await asyncio.sleep(60)
 
 
 async def pull_config_loop():
@@ -709,44 +714,180 @@ def get_ad_preview(ad_id: str, ad_format: str = "MOBILE_FEED_STANDARD"):
 
 # ── Clone Winner: Gemini Video Analysis ──
 
-MASTER_ANALYSIS_PROMPT = """Analyze this video advertisement and return ONLY valid JSON.
-No preamble, no markdown fences. Exact structure:
-{
+def _build_master_analysis_prompt(video_length: Optional[float]) -> str:
+    """Build the master analysis prompt, injecting the actual video duration
+    when known. The previous static prompt biased Gemini toward a 25-second
+    structure (because the example storyboard rows were "0-3s", "3-8s", and
+    duration_seconds defaulted to 0 with no anchor on actual length), so every
+    analysis came back roughly 25s long regardless of the real video.
+    """
+    # Decide how many storyboard rows to suggest based on length.
+    # ~5s per beat is a reasonable default for short-form ads; longer videos
+    # get more beats. Caps prevent Gemini from generating a 60-row storyboard
+    # for a 5-minute video.
+    if video_length and video_length > 0:
+        suggested_rows = max(2, min(12, round(video_length / 5)))
+        duration_clause = (
+            f"This video is approximately {video_length:.1f} seconds long. "
+            f'Set "duration_seconds" to {video_length:.1f} (the true length). '
+            f"The storyboard MUST cover the full video from 0s to {video_length:.1f}s — "
+            f"do not stop early and do not invent time past the end. "
+            f'Each "time" entry uses real seconds, e.g. "0-4s", "4-12s". '
+            f"Aim for roughly {suggested_rows} rows, each covering a distinct beat."
+        )
+    else:
+        duration_clause = (
+            "Detect the video's actual length yourself by watching to the end. "
+            'Set "duration_seconds" to that detected length (a number, in seconds). '
+            "The storyboard MUST cover from 0s to the end of the video — do not "
+            'stop at 25s if the video is longer. Each "time" entry uses real '
+            'seconds from this specific video, e.g. "0-4s", "4-12s". '
+            "Use as many rows as needed to capture each distinct beat."
+        )
+
+    return f"""Analyze this video advertisement and return ONLY valid JSON.
+No preamble, no markdown fences.
+
+{duration_clause}
+
+Exact structure:
+{{
   "transcript": "<word-for-word transcription of all spoken audio>",
   "storyboard": [
-    { "time": "0-3s", "visual": "<what is on screen>", "audio": "<what is said>" },
-    { "time": "3-8s", "visual": "...", "audio": "..." }
+    {{ "time": "<start>-<end>s", "visual": "<what is on screen>", "audio": "<what is said>" }}
   ],
-  "hook": {
+  "hook": {{
     "type": "problem_statement | bold_claim | question | demonstration | social_proof",
     "script": "<exact words spoken in first 3 seconds>",
     "visual": "<what appears on screen in first 3 seconds>",
     "pain_point_or_desire": "<the specific feeling or problem being triggered>"
-  },
+  }},
   "text_overlays": [
-    { "text": "<text shown on screen>", "purpose": "<why this works for sound-off viewers>" }
+    {{ "text": "<text shown on screen>", "purpose": "<why this works for sound-off viewers>" }}
   ],
-  "cta": {
+  "cta": {{
     "text": "<exact call to action wording>",
     "timing": "<when does CTA appear>",
     "friction_level": "low | medium | high"
-  },
-  "marketing_psychology": {
+  }},
+  "marketing_psychology": {{
     "primary_mechanism": "<the core reason this ad converts>",
     "psychological_triggers": ["urgency", "social_proof"],
     "winning_formula": "<one paragraph explaining why this works>"
-  },
-  "format": {
+  }},
+  "format": {{
     "style": "ugc | polished | talking_head | b_roll | animation",
     "pacing": "slow | medium | fast",
-    "duration_seconds": 0,
-    "product_first_appears_at": 0
-  }
-}"""
+    "duration_seconds": <actual length, e.g. 8 or 47.5>,
+    "product_first_appears_at": <seconds, e.g. 4>
+  }}
+}}"""
 
 
 class CloneAnalyzeRequest(BaseModel):
     creative_id: str
+    # Optional: passing the specific ad_id lets the agent fall back to
+    # iframe-extraction (Method A) when Meta withholds the direct source URL
+    # — which is the common case for cross-posted / Reel videos.
+    ad_id: Optional[str] = None
+
+
+def _extract_mp4_url_from_preview(ad_id: str, expected_video_id: Optional[str] = None) -> Optional[str]:
+    """Resolve a downloadable MP4 URL by scraping Meta's authenticated ad
+    preview iframe. Used when ``source`` on the video object is gated.
+
+    Critical correctness note: Meta's previews API returns DIFFERENT videos
+    for different placements (MOBILE_FEED, INSTAGRAM_STORY, etc.) because
+    of dynamic creative optimization. Some ad_formats can even return a
+    completely synthetic video that isn't part of the creative at all.
+    We therefore extract the embedded ``videoID`` from each iframe's HTML
+    and only accept a URL whose video matches ``expected_video_id`` (the
+    one ``get_creative_video_url`` resolved from the creative's metadata).
+
+    Flow:
+      1. For each candidate ad_format, fetch the previews API and grab
+         the iframe URL.
+      2. Fetch the iframe HTML (~700 KB SSR'd page with embedded JSON).
+      3. Find ``"videoID":<digits>`` in the HTML — this is the video Meta
+         actually rendered into THAT placement's preview.
+      4. If the rendered videoID matches ``expected_video_id`` (or the
+         caller passed no expectation), extract ``videoURIHD`` /
+         ``videoURISD`` and return.
+      5. Otherwise, skip this ad_format and try the next.
+
+    Returns None if no ad_format yielded a matching video. The caller
+    falls back to Mode B (thumbnail+copy) with a clear demo_reason.
+    """
+    import re as _re
+    import json as _json
+    import requests as _req
+
+    # Order matters: STORY and INSTAGRAM_STANDARD are most likely to render
+    # the original creative video; MOBILE_FEED can substitute a campaign-
+    # level optimized variant; DESKTOP_FEED often falls through to image.
+    candidate_formats = [
+        "INSTAGRAM_STORY",
+        "INSTAGRAM_STANDARD",
+        "MOBILE_FEED_STANDARD",
+        "DESKTOP_FEED_STANDARD",
+    ]
+
+    def _grab(html: str, key: str) -> Optional[str]:
+        m = _re.search(rf'"{key}"\s*:\s*"([^"]+)"', html)
+        if not m:
+            return None
+        try:
+            return _json.loads(f'"{m.group(1)}"')
+        except Exception:
+            return m.group(1).replace("\\/", "/")
+
+    # Track every videoID we saw across formats — useful for the warning
+    # message when none match the expected one.
+    seen_video_ids = set()
+    fallback_url = None  # used only if expected_video_id is None
+
+    for fmt in candidate_formats:
+        try:
+            response = meta_client._make_request(f"{ad_id}/previews?ad_format={fmt}")
+            previews = response.get("data") or []
+            if not previews:
+                continue
+            body = previews[0].get("body", "")
+            src_match = _re.search(r'src="([^"]+)"', body)
+            if not src_match:
+                continue
+            iframe_src = src_match.group(1).replace("&amp;", "&")
+
+            r = _req.get(iframe_src, timeout=30, headers={"User-Agent": "Mozilla/5.0 Chrome/120.0"})
+            r.raise_for_status()
+            html = r.text
+
+            video_ids_here = _re.findall(r'"videoID"\s*:\s*(\d+)', html)
+            seen_video_ids.update(video_ids_here)
+            url = _grab(html, "videoURIHD") or _grab(html, "videoURISD")
+            if not url:
+                continue
+
+            if expected_video_id and str(expected_video_id) in video_ids_here:
+                logger.info(f"Preview iframe match for ad {ad_id}: ad_format={fmt}, video_id={expected_video_id}")
+                return url
+
+            # Remember the first url we found in case the caller has no
+            # expectation — but never substitute a non-matching video when
+            # an expectation was given.
+            if not expected_video_id and fallback_url is None:
+                fallback_url = url
+        except Exception as e:
+            logger.warning(f"Preview-iframe extraction failed for ad {ad_id}, format {fmt}: {e}")
+            continue
+
+    if expected_video_id:
+        logger.warning(
+            f"Preview iframe never rendered the expected video for ad {ad_id}: "
+            f"expected={expected_video_id} seen={sorted(seen_video_ids)} — falling back to Mode B"
+        )
+        return None
+    return fallback_url
 
 
 def _analyze_from_copy_and_thumbnail(creative_id: str, video_info: Dict[str, Any]) -> Dict[str, Any]:
@@ -779,9 +920,33 @@ def _analyze_from_copy_and_thumbnail(creative_id: str, video_info: Dict[str, Any
         copy_block.append("CTAs: " + ", ".join(ctas))
     copy_text = "\n\n".join(copy_block) or "(no copy available)"
 
+    # Use the Meta-reported video length when available so the inferred
+    # storyboard and duration_seconds match the real ad. The previous version
+    # hard-coded a 4-row, 25-second skeleton, which made every analysis come
+    # back at the same length regardless of the source video.
+    video_length = video_info.get("video_length")
+    if video_length and video_length > 0:
+        suggested_rows = max(2, min(8, round(video_length / 5)))
+        duration_clause = (
+            f"This video is approximately {video_length:.1f} seconds long. "
+            f'Set "duration_seconds" to {video_length:.1f}. The storyboard MUST '
+            f"cover the full video from 0s to {video_length:.1f}s. Aim for "
+            f'roughly {suggested_rows} rows. Each "time" field uses real '
+            f'seconds, e.g. "0-4s", "4-12s".'
+        )
+    else:
+        duration_clause = (
+            "The MP4 is not accessible and Meta did not expose a length, so the "
+            'true duration is unknown. Use phase labels for the "time" field '
+            '("opening", "buildup", "demo", "close") instead of inventing '
+            'specific seconds. Set "duration_seconds" to null.'
+        )
+
     prompt = f"""Analyze this video ad based on its first-frame thumbnail and its
 advertiser-supplied copy. The raw MP4 isn't accessible, so infer visual, audio,
 pacing, and storyboard details from the thumbnail plus the copy below.
+
+{duration_clause}
 
 === AD COPY ===
 {copy_text}
@@ -793,10 +958,7 @@ Return ONLY valid JSON with this EXACT structure (same as a full video analysis)
 {{
   "transcript": "<best-guess VO reconstructed from the copy, 2-4 sentences>",
   "storyboard": [
-    {{ "time": "0-3s", "visual": "<inferred opening shot>", "audio": "<inferred hook VO>" }},
-    {{ "time": "3-10s", "visual": "<inferred mid>", "audio": "<inferred mid VO>" }},
-    {{ "time": "10-20s", "visual": "<inferred later>", "audio": "<inferred VO>" }},
-    {{ "time": "20-25s", "visual": "<inferred end>", "audio": "<inferred CTA>" }}
+    {{ "time": "<start>-<end>s OR phase label", "visual": "<inferred shot>", "audio": "<inferred VO>" }}
   ],
   "hook": {{
     "type": "problem_statement | bold_claim | question | demonstration | social_proof",
@@ -820,8 +982,8 @@ Return ONLY valid JSON with this EXACT structure (same as a full video analysis)
   "format": {{
     "style": "ugc | polished | talking_head | b_roll | animation",
     "pacing": "slow | medium | fast",
-    "duration_seconds": 20,
-    "product_first_appears_at": 3
+    "duration_seconds": <true length in seconds, or null if unknown>,
+    "product_first_appears_at": <seconds, or null if unknown>
   }}
 }}
 Tailor every field to the specific copy and thumbnail — do NOT output generic boilerplate."""
@@ -896,9 +1058,22 @@ def clone_analyze_creative(request: CloneAnalyzeRequest):
         video_url = video_info.get("source_url")
         video_id = video_info["video_id"]
 
-        # If Meta doesn't expose the MP4 source (typical for IG Reels / SHARE
-        # creatives), fall back to thumbnail + ad copy analysis so each ad still
-        # gets a unique Gemini-generated breakdown.
+        # If Meta withheld the direct source URL (the common case for
+        # cross-posted Reels / SHARE creatives where the page that owns the
+        # video isn't accessible by our token), attempt to recover one by
+        # scraping the authenticated preview iframe. We pass the expected
+        # video_id so the extractor only accepts a URL whose iframe actually
+        # rendered the creative's video — Meta's previews API otherwise
+        # returns dynamic-creative-optimized variants that may belong to a
+        # different video entirely.
+        if not video_url and request.ad_id:
+            extracted = _extract_mp4_url_from_preview(request.ad_id, expected_video_id=video_id)
+            if extracted:
+                logger.info(f"Recovered MP4 URL via preview iframe for ad {request.ad_id} (video_id={video_id})")
+                video_url = extracted
+
+        # Still nothing? Fall back to thumbnail + ad copy analysis so each ad
+        # still gets a unique Gemini-generated breakdown (Mode B).
         if not video_url:
             return _analyze_from_copy_and_thumbnail(creative_id, video_info)
 
@@ -962,9 +1137,12 @@ def clone_analyze_creative(request: CloneAnalyzeRequest):
                 os.unlink(tmp_path)
                 return {"status": "error", "message": "Gemini failed to process the video"}
 
-            # Generate analysis
+            # Generate analysis. Pass the actual video length (when Meta exposed
+            # it) so the storyboard scales to the real ad — without this, the
+            # default prompt produced 25-second storyboards regardless of length.
             model = genai.GenerativeModel("gemini-2.5-flash")
-            response = model.generate_content([video_file, MASTER_ANALYSIS_PROMPT])
+            analysis_prompt = _build_master_analysis_prompt(video_info.get("video_length"))
+            response = model.generate_content([video_file, analysis_prompt])
 
             # Parse response
             response_text = response.text.strip()
@@ -1069,8 +1247,10 @@ def clone_analyze_local_video(request: LocalVideoAnalyzeRequest):
         if video_file.state.name == "FAILED":
             return {"status": "error", "message": "Gemini failed to process the video"}
 
+        # Local video path: we don't have a Meta-reported length, so let
+        # Gemini detect the duration itself (the prompt instructs it).
         model = genai.GenerativeModel("gemini-2.5-flash")
-        response = model.generate_content([video_file, MASTER_ANALYSIS_PROMPT])
+        response = model.generate_content([video_file, _build_master_analysis_prompt(None)])
 
         response_text = response.text.strip()
         if response_text.startswith("```"):

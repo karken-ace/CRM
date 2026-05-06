@@ -7,6 +7,16 @@ import logging
 from typing import Dict, List, Optional, Any
 from pathlib import Path
 
+# L2 persistent cache (Mongo). Falls back to no-op silently if pymongo or
+# MONGODB_URI isn't available, so the agent still works without it.
+try:
+    from app import meta_cache as _meta_cache
+except ImportError:
+    try:
+        import meta_cache as _meta_cache  # when imported from agent/app/ directly
+    except ImportError:
+        _meta_cache = None
+
 logger = logging.getLogger(__name__)
 
 # Rate limit constants
@@ -16,7 +26,7 @@ logger = logging.getLogger(__name__)
 MAX_RETRIES = 1             # one quick retry, then surface the error
 INITIAL_BACKOFF = 5         # seconds between retry attempts
 BACKOFF_MULTIPLIER = 2      # 5s then 10s
-CACHE_TTL = 600             # 10 min — repeat hierarchical fetches in a UI session must hit cache
+CACHE_TTL = 1800            # 30 min — Layer 1 band-aid to reduce per-page-load Meta calls; Layer 2 adds the persistent Mongo cache that survives restarts
 THROTTLE_THRESHOLD = 95     # only preemptively throttle when truly near the limit
 
 class MetaAPIClient:
@@ -76,12 +86,23 @@ class MetaAPIClient:
         if self.appsecret_proof:
             url = f"{url}&appsecret_proof={self.appsecret_proof}"
 
-        # Cache check for GET requests
+        # Cache check for GET requests — two layers:
+        #   L1: in-process dict (fast; per-process; cleared on restart)
+        #   L2: Mongo persistent cache (slower; shared across processes/restarts)
+        # Reading L1 first keeps the hot path zero-network. On L1 miss we
+        # consult L2; on L2 hit we backfill L1 so subsequent same-process
+        # calls are again zero-network.
         if method == "GET":
             cached = self._cache.get(url)
             if cached and (time.time() - cached["ts"]) < CACHE_TTL:
-                logger.debug(f"Cache hit for {endpoint}")
+                logger.debug(f"L1 cache hit for {endpoint}")
                 return cached["data"]
+            if _meta_cache is not None:
+                l2 = _meta_cache.get(url)
+                if l2 is not None:
+                    logger.debug(f"L2 cache hit for {endpoint}")
+                    self._cache[url] = {"data": l2, "ts": time.time()}
+                    return l2
 
         # Proactive throttle: if Meta says we're near the limit, wait before calling
         if self._usage_pct >= THROTTLE_THRESHOLD:
@@ -136,9 +157,18 @@ class MetaAPIClient:
                 response.raise_for_status()
                 result = response.json()
 
-                # Cache successful GET responses
+                # Cache successful GET responses to both layers. L2 TTL is
+                # picked per endpoint family so frequently-changing surfaces
+                # (campaigns, ad sets) refresh quickly while stable metadata
+                # (creative, account info) sits longer.
                 if method == "GET":
                     self._cache[url] = {"data": result, "ts": time.time()}
+                    if _meta_cache is not None:
+                        try:
+                            ttl = _meta_cache.ttl_for_endpoint(endpoint)
+                            _meta_cache.set(url, result, ttl)
+                        except Exception as e:
+                            logger.warning(f"L2 cache write failed for {endpoint}: {e}")
 
                 return result
 
@@ -236,6 +266,14 @@ class MetaAPIClient:
         2. Fetch insights directly at adset level for this campaign
         3. Join by adset_id
 
+        Routes both calls through ``_make_request`` (and ``_fetch_paginated``
+        for the insights step) so the L1/L2 cache is consulted. The previous
+        version called ``requests.get`` directly, bypassing the cache entirely
+        — meaning every optimization run hit Meta even if the same data had
+        been fetched moments earlier by the dashboard, which is the main
+        reason the optimization endpoint returned empty recommendations
+        whenever Meta was rate-limited.
+
         Args:
             campaign_id: The campaign ID to fetch ad sets for
             limit: Maximum number of ad sets to return per page
@@ -244,44 +282,17 @@ class MetaAPIClient:
         Returns:
             List of ad sets with their performance_metrics populated
         """
-        # Step 1: Fetch ad set structure (no insights)
-        url = f"{self.base_url}/{campaign_id}/adsets"
+        # Step 1: Fetch ad set structure (cached + paginated)
         fields = (
             "id,name,status,effective_status,daily_budget,lifetime_budget,"
             "optimization_goal,created_time,updated_time,targeting,bid_strategy,pacing_type"
         )
-        params = {
-            "access_token": self.access_token,
-            "limit": limit,
-            "fields": fields,
-        }
-        if self.appsecret_proof:
-            params["appsecret_proof"] = self.appsecret_proof
-
         try:
-            response = requests.get(url, params=params, timeout=self.timeout)
-            response.raise_for_status()
-            data = response.json()
-            ad_sets = data.get("data", [])
-
+            ad_sets = self._fetch_paginated(
+                f"{campaign_id}/adsets?limit={limit}&fields={fields}"
+            )
             for ad_set in ad_sets:
                 ad_set["performance_metrics"] = {}
-
-            # Handle pagination
-            while "paging" in data and "next" in data["paging"]:
-                try:
-                    next_url = data["paging"]["next"]
-                    response = requests.get(next_url, timeout=self.timeout)
-                    response.raise_for_status()
-                    data = response.json()
-
-                    for ad_set in data.get("data", []):
-                        ad_set["performance_metrics"] = {}
-
-                    ad_sets.extend(data.get("data", []))
-                except Exception as e:
-                    logger.warning(f"Failed to fetch next page of ad sets: {e}")
-                    break
 
             # Step 2: Fetch adset-level insights for this campaign and join
             try:
@@ -308,7 +319,7 @@ class MetaAPIClient:
 
             return ad_sets
 
-        except requests.exceptions.RequestException as e:
+        except Exception as e:
             logger.error(f"Failed to get ad sets for campaign {campaign_id}: {e}")
             raise
     
@@ -390,8 +401,8 @@ class MetaAPIClient:
 
         return result
 
-    def get_video_source_url(self, video_id: str) -> Optional[str]:
-        """Get the downloadable source URL for a Meta video.
+    def get_video_metadata(self, video_id: str) -> Dict[str, Any]:
+        """Get the downloadable source URL and length for a Meta video.
 
         Ref: https://developers.facebook.com/docs/graph-api/reference/video
 
@@ -399,18 +410,27 @@ class MetaAPIClient:
             video_id: Meta video object ID
 
         Returns:
-            Video source URL string, or None if unavailable
+            { "source": str|None, "length": float|None } — both fields independent;
+            length is returned even when source isn't (Meta exposes length on
+            shared/Reels videos where the MP4 download is gated).
         """
         try:
-            data = self._make_request(f"{video_id}?fields=source")
+            data = self._make_request(f"{video_id}?fields=source,length")
             src = data.get("source")
+            length_raw = data.get("length")
+            length: Optional[float] = None
+            if length_raw is not None:
+                try:
+                    length = float(length_raw)
+                except (TypeError, ValueError):
+                    length = None
             # Meta only returns `source` when the token has download access (typically
             # videos uploaded to THIS ad account). Reels / IG-shared videos return
             # empty. Never fall back to `picture` — that's a JPG thumbnail, not a video.
-            return src if src else None
+            return {"source": src if src else None, "length": length}
         except Exception as e:
-            logger.error(f"Failed to get video source URL for {video_id}: {e}")
-            return None
+            logger.error(f"Failed to get video metadata for {video_id}: {e}")
+            return {"source": None, "length": None}
 
     def get_creative_video_url(self, creative_id: str) -> Optional[Dict[str, Any]]:
         """Get the video source URL and metadata for a creative.
@@ -468,10 +488,11 @@ class MetaAPIClient:
                 videos = afs.get("videos") or []
                 thumb = next((v.get("thumbnail_url") for v in videos if v.get("thumbnail_url")), None)
 
-            source_url = self.get_video_source_url(video_id)
+            video_meta = self.get_video_metadata(video_id)
             return {
                 "video_id": video_id,
-                "source_url": source_url,
+                "source_url": video_meta.get("source"),
+                "video_length": video_meta.get("length"),
                 "thumbnail_url": thumb,
                 "creative_name": creative.get("name", ""),
                 "bodies": copy_bodies,

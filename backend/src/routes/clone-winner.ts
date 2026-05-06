@@ -182,32 +182,48 @@ router.post('/', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRe
       return res.status(404).json({ detail: 'Agent not found' });
     }
 
-    // Step 0: Check concept cache
+    // Step 0: Check concept cache.
+    // Skip the cache hit if the paired stored analysis was a demo fallback
+    // (video_id === 'demo'). Such rows pre-date the no-cache-demo policy and
+    // their concepts are derived from generic demo input — serving them would
+    // misrepresent the actual creative.
     const cachedConcepts = await ConceptCache.findOne({ ad_id, date_range: dateRange });
     if (cachedConcepts && cachedConcepts.expires_at > new Date()) {
       const storedAnalysis = await CreativeAnalysis.findOne({ ad_id });
-      return res.json({
-        success: true,
-        data: {
-          gemini_analysis: storedAnalysis?.gemini_analysis || null,
-          concepts: cachedConcepts.concepts_json,
-          winning_dna: (cachedConcepts.concepts_json as any)?.winning_dna || '',
-          from_cache: true,
-        },
-      });
+      const storedIsDemo = storedAnalysis?.video_id === 'demo';
+      if (!storedIsDemo) {
+        return res.json({
+          success: true,
+          data: {
+            gemini_analysis: storedAnalysis?.gemini_analysis || null,
+            concepts: cachedConcepts.concepts_json,
+            winning_dna: (cachedConcepts.concepts_json as any)?.winning_dna || '',
+            from_cache: true,
+          },
+        });
+      }
     }
 
-    // Step 1: Get or run Gemini analysis
+    // Step 1: Get or run Gemini analysis.
+    // A row with video_id === 'demo' indicates a previous demo fallback that
+    // was persisted by older code. Treat it as no-cache so we re-attempt real
+    // Gemini analysis on the next call — otherwise the demo (always
+    // skincare-themed) would be pinned to that ad forever.
     let geminiAnalysis: Record<string, any> | null = null;
+    let geminiFromDemo = false;
+    let geminiError: string | null = null;
     const storedAnalysis = await CreativeAnalysis.findOne({ ad_id });
+    const hasRealStoredAnalysis = !!storedAnalysis && storedAnalysis.video_id !== 'demo';
 
-    if (storedAnalysis) {
-      geminiAnalysis = storedAnalysis.gemini_analysis;
+    if (hasRealStoredAnalysis) {
+      geminiAnalysis = storedAnalysis!.gemini_analysis;
     } else {
       // Try Gemini via agent (local demo video or Meta creative)
       let geminiSucceeded = false;
 
-      if (agent.status === 'ONLINE') {
+      if (agent.status !== 'ONLINE') {
+        geminiError = `Agent "${agent.name}" is ${agent.status}. Bring the agent online to run real Gemini analysis on this creative.`;
+      } else {
         try {
           // Use local video endpoint if demo_video_path is provided
           const agentUrl = demo_video_path
@@ -215,7 +231,7 @@ router.post('/', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRe
             : `${config.agent.baseUrl}/meta/creatives/clone-analyze`;
           const agentBody = demo_video_path
             ? { video_path: demo_video_path, creative_name: req.body.ad_name || 'Demo Ad' }
-            : { creative_id };
+            : { creative_id, ad_id }; // ad_id lets the agent fall back to preview-iframe extraction when source_url is gated
           const agentResponse = await axios.post(
             agentUrl,
             agentBody,
@@ -237,30 +253,25 @@ router.post('/', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRe
               },
               { upsert: true, new: true }
             );
+          } else {
+            geminiError = agentResponse.data?.message || 'Gemini analysis returned no result';
           }
         } catch (error: any) {
+          geminiError = `Gemini request failed: ${error.message}`;
           console.warn('Gemini analysis via agent failed:', error.message);
         }
       }
 
-      // Fallback: Demo mode — use pre-built realistic data
+      // Fallback: Demo mode. Use pre-built data for this response only — do
+      // NOT persist it. Caching demo-derived analysis poisons the row for that
+      // ad: the next call would serve the cached skincare-themed demo instead
+      // of running real Gemini once the agent is back online. Mirrors the
+      // same precaution applied to the concept cache below.
       if (!geminiSucceeded) {
-        console.log('Clone Winner: Using demo mode (Gemini unavailable or no video ad)');
+        console.log('Clone Winner: Using demo Gemini analysis —', geminiError || 'unknown reason');
         const demo = generateDemoData(req.body.ad_name || 'Ad Creative', perfData);
         geminiAnalysis = demo.geminiAnalysis;
-
-        // Store demo analysis so it's cached for future calls
-        await CreativeAnalysis.findOneAndUpdate(
-          { ad_id },
-          {
-            ad_id,
-            video_id: 'demo',
-            creative_name: req.body.ad_name || 'Ad Creative',
-            gemini_analysis: geminiAnalysis,
-            created_at: new Date(),
-          },
-          { upsert: true, new: true }
-        );
+        geminiFromDemo = true;
       }
     }
 
@@ -271,27 +282,28 @@ router.post('/', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRe
     // Step 2: Generate concepts with Claude (or use demo fallback)
     let conceptsResult: any = null;
     let claudeError: string | null = null;
-    let fromDemo = false;
+    let conceptsFromDemo = false;
 
     if (config.anthropic.apiKey) {
       try {
         conceptsResult = await generateConcepts(geminiAnalysis, perfData);
       } catch (error: any) {
-        claudeError = error.message;
+        claudeError = `Claude request failed: ${error.message}`;
         console.warn('Claude concept generation failed:', error.message);
       }
     } else {
-      claudeError = 'ANTHROPIC_API_KEY not configured';
+      claudeError = 'ANTHROPIC_API_KEY not configured on the backend.';
     }
 
-    // Fallback: demo concepts. Only cache real Claude output — never demo —
-    // so a transient Claude failure can't poison the cache for 30 days.
+    // Fallback: demo concepts. Only cache real Claude output — and only when
+    // the input Gemini analysis was real, not demo — so a transient failure
+    // anywhere in the pipeline can't poison the cache for 30 days.
     if (!conceptsResult) {
-      console.log('Clone Winner: Using demo concepts (Claude unavailable)');
+      console.log('Clone Winner: Using demo concepts —', claudeError || 'unknown reason');
       const demo = generateDemoData(req.body.ad_name || 'Ad Creative', perfData);
       conceptsResult = demo.concepts;
-      fromDemo = true;
-    } else {
+      conceptsFromDemo = true;
+    } else if (!geminiFromDemo) {
       await ConceptCache.findOneAndUpdate(
         { ad_id, date_range: dateRange },
         {
@@ -305,6 +317,19 @@ router.post('/', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRe
       );
     }
 
+    // Build a single human-readable explanation of which leg fell back.
+    // The frontend uses this verbatim — it must point at the actual cause
+    // (agent offline, Gemini error, missing key, Claude error) and not at a
+    // generic "fix the key" message.
+    let demoReason: string | null = null;
+    if (geminiFromDemo && conceptsFromDemo) {
+      demoReason = `${geminiError || 'Gemini did not run.'} ${claudeError || 'Claude did not run.'}`.trim();
+    } else if (geminiFromDemo) {
+      demoReason = geminiError || 'Gemini analysis fell back to demo data.';
+    } else if (conceptsFromDemo) {
+      demoReason = claudeError || 'Concept generation fell back to demo data.';
+    }
+
     return res.json({
       success: true,
       data: {
@@ -312,8 +337,12 @@ router.post('/', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRe
         concepts: conceptsResult,
         winning_dna: conceptsResult.winning_dna || '',
         from_cache: false,
-        from_demo: fromDemo,
+        from_demo: geminiFromDemo || conceptsFromDemo,
+        gemini_from_demo: geminiFromDemo,
+        concepts_from_demo: conceptsFromDemo,
+        gemini_error: geminiError,
         claude_error: claudeError,
+        demo_reason: demoReason,
       },
     });
 

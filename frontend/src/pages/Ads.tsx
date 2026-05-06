@@ -5,6 +5,7 @@ import { useAgent } from '../contexts/AgentContext';
 import { useDateRange } from '../contexts/DateRangeContext';
 import { useCreativeThumbnails } from '../hooks/useCreativeThumbnails';
 import AdPreviewModal from '../components/AdPreviewModal';
+import { Skeleton, ListRowSkeleton, repeat } from '../components/Skeleton';
 
 /* ─── Helpers ────────────────────────────────────────────────────────────── */
 
@@ -93,7 +94,18 @@ const Ads: React.FC = () => {
   });
 
   if (loading) {
-    return <div className="flex justify-center items-center min-h-[300px]"><div className="w-8 h-8 rounded-full border-2 border-[#111110] border-t-transparent animate-spin" /></div>;
+    return (
+      <div>
+        <div className="flex items-center gap-3 mb-5">
+          <Skeleton width={280} height={38} rounded="10px" />
+          <Skeleton width={180} height={38} rounded="10px" />
+          <Skeleton width={120} height={38} rounded="10px" />
+        </div>
+        <div className="flex flex-col gap-[10px]">
+          {repeat(6, i => <ListRowSkeleton key={i} thumbnail />)}
+        </div>
+      </div>
+    );
   }
 
   return (

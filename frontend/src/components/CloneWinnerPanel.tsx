@@ -32,7 +32,9 @@ const CloneWinnerPanel: React.FC<CloneWinnerPanelProps> = ({
   const [error, setError] = useState('');
   const [fromCache, setFromCache] = useState(false);
   const [fromDemo, setFromDemo] = useState(false);
-  const [claudeError, setClaudeError] = useState<string | null>(null);
+  const [demoReason, setDemoReason] = useState<string | null>(null);
+  const [geminiFromDemo, setGeminiFromDemo] = useState(false);
+  const [conceptsFromDemo, setConceptsFromDemo] = useState(false);
   const [sentBrief, setSentBrief] = useState<{ conceptIdx: number; text: string; copied: boolean } | null>(null);
 
   useEffect(() => {
@@ -49,7 +51,9 @@ const CloneWinnerPanel: React.FC<CloneWinnerPanelProps> = ({
     setSelectedHook(null);
     setSentBrief(null);
     setFromDemo(false);
-    setClaudeError(null);
+    setDemoReason(null);
+    setGeminiFromDemo(false);
+    setConceptsFromDemo(false);
 
     const fetchData = async () => {
       try {
@@ -77,7 +81,11 @@ const CloneWinnerPanel: React.FC<CloneWinnerPanelProps> = ({
           setWinningDna(data.winning_dna || data.concepts?.winning_dna || '');
           setFromCache(data.from_cache || false);
           setFromDemo(data.from_demo || false);
-          setClaudeError(data.claude_error || null);
+          setGeminiFromDemo(data.gemini_from_demo || false);
+          setConceptsFromDemo(data.concepts_from_demo || false);
+          // Prefer the unified demo_reason from the backend; fall back to the
+          // legacy claude_error / gemini_error fields for older responses.
+          setDemoReason(data.demo_reason || data.gemini_error || data.claude_error || null);
         }
       } catch (err: any) {
         if (!cancelled) {
@@ -263,14 +271,23 @@ CTA: ${c.cta}
             </div>
           )}
 
-          {/* Demo fallback banner — fires when Claude errored and concepts came from the demo template */}
+          {/* Demo fallback banner — fires when any leg of the pipeline (Gemini
+              or Claude) fell back to the pre-built skincare template. Headline
+              and body must reflect WHICH leg failed so the user fixes the
+              right thing. */}
           {!loading && fromDemo && (
             <div className="p-3 mb-4 rounded-xl border border-[#FDE68A] flex items-start gap-2" style={{ background: '#FFFBEB' }}>
               <div className="text-[18px] shrink-0">⚠️</div>
               <div className="flex-1 min-w-0">
-                <div className="text-[13px] font-bold text-[#92400E]">Showing demo concepts — Claude didn't run for this ad</div>
+                <div className="text-[13px] font-bold text-[#92400E]">
+                  {geminiFromDemo && conceptsFromDemo
+                    ? "Showing demo data — neither Gemini nor Claude ran for this ad"
+                    : geminiFromDemo
+                    ? "Showing demo concepts — Gemini didn't analyze this video"
+                    : "Showing demo concepts — Claude didn't run for this ad"}
+                </div>
                 <div className="text-[12px] text-[#92400E] mt-[2px] break-words">
-                  {claudeError || 'ANTHROPIC_API_KEY not configured or request failed. Fix the key and re-open this panel to generate real concepts.'}
+                  {demoReason || 'The pipeline fell back to demo data. Re-open this panel after fixing the underlying issue to generate real concepts.'}
                 </div>
               </div>
             </div>

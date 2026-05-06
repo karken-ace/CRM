@@ -8,6 +8,7 @@ import CloneWinnerPanel from '../components/CloneWinnerPanel';
 import AdPreviewModal from '../components/AdPreviewModal';
 import { showToast } from '../components/Toast';
 import { useCreativeThumbnails, isVideoCreative } from '../hooks/useCreativeThumbnails';
+import { Skeleton, CreativeCardSkeleton, repeat } from '../components/Skeleton';
 
 /* ─── Helpers ────────────────────────────────────────────────────────────── */
 
@@ -325,8 +326,15 @@ const TopCreatives: React.FC = () => {
 
   if (loading) {
     return (
-      <div className="flex justify-center items-center min-h-[400px]">
-        <div className="w-8 h-8 rounded-full border-2 border-[#111110] border-t-transparent animate-spin" />
+      <div>
+        <div className="flex items-center gap-3 mb-5">
+          <Skeleton width={260} height={38} rounded="10px" />
+          <Skeleton width={140} height={38} rounded="10px" />
+          <Skeleton width={140} height={38} rounded="10px" />
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {repeat(8, i => <CreativeCardSkeleton key={i} />)}
+        </div>
       </div>
     );
   }
@@ -480,7 +488,7 @@ const TopCreatives: React.FC = () => {
         onClose={() => setClonePanelOpen(false)}
         agentId={selectedAgent?.id}
         adId={cloneCreative?.id}
-        creativeId={cloneCreative?.id}
+        creativeId={cloneCreative?.creativeId}
         adName={cloneCreative?.name}
         thumbnailUrl={cloneCreative?.thumbnailUrl}
         demoVideoPath={cloneCreative?.id === 'demo_local' ? 'demo_ad.mp4' : undefined}
