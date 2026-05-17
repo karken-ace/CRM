@@ -39,11 +39,11 @@ router.post('/metrics', [
       let ref = await modelClass.findOne({ meta_id: item.meta_id, ad_account_id });
       
       if (!ref) {
-        const refIdField = {
+        const refIdField = ({
           AD: 'ads',
           AD_SET: 'ad_sets',
           CAMPAIGN: 'campaigns',
-        }[scope];
+        } as Record<string, string>)[scope];
 
         ref = new modelClass({
           id: `${refIdField!.slice(0, -1)}_${item.meta_id}`,

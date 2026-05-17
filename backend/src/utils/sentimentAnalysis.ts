@@ -215,7 +215,7 @@ export function generateSentimentRecommendations(
       
       // Add specific recommendation based on dominant theme
       if (dominantTheme && dominantTheme[1] > 3) {
-        const actionableAdvice = this.getActionableAdvice(dominantTheme[0]);
+        const actionableAdvice = getActionableAdvice(dominantTheme[0]);
         
         recommendations.push({
           id: `rec_sentiment_action_${result.ad_id}`,

@@ -1,14 +1,26 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { apiService } from '../services/api';
 import { Agent, User, AgentCreate } from '../types';
+import { useUsers, useAgentsList } from '../hooks/queries';
 
 const Agents: React.FC = () => {
   const navigate = useNavigate();
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [users, setUsers] = useState<User[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const queryClient = useQueryClient();
+  // Both lists are shared with the rest of the app — same cache keys mean
+  // navigating to/from Users page doesn't re-fetch within staleTime.
+  const agentsQuery = useAgentsList();
+  const usersQuery = useUsers();
+  const agents = (agentsQuery.data || []) as Agent[];
+  const users = (usersQuery.data || []) as User[];
+  const loading = agentsQuery.isLoading || usersQuery.isLoading;
+  const queryError =
+    (agentsQuery.error as any)?.response?.data?.detail ||
+    (usersQuery.error as any)?.response?.data?.detail || '';
+  const [localError, setError] = useState(queryError);
+  const error = localError || queryError;
+
   const [open, setOpen] = useState(false);
   const [showTokenDialog, setShowTokenDialog] = useState(false);
   const [agentToken, setAgentToken] = useState('');
@@ -19,23 +31,10 @@ const Agents: React.FC = () => {
     allowed_ip: '',
   });
 
-  useEffect(() => {
-    fetchData();
-  }, []);
-
-  const fetchData = async () => {
-    try {
-      const [agentsRes, usersRes] = await Promise.all([
-        apiService.getAgents(),
-        apiService.getUsers(),
-      ]);
-      setAgents(Array.isArray(agentsRes.data) ? agentsRes.data : []);
-      setUsers(Array.isArray(usersRes.data) ? usersRes.data : []);
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed to fetch data');
-    } finally {
-      setLoading(false);
-    }
+  // Backwards-compat shim — old fetchData() now just invalidates the shared cache.
+  const fetchData = () => {
+    queryClient.invalidateQueries({ queryKey: ['agents-list'] });
+    queryClient.invalidateQueries({ queryKey: ['users'] });
   };
 
   const handleOpen = () => {

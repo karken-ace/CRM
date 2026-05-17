@@ -1,12 +1,20 @@
 import React, { useState, useEffect } from 'react';
+import { useQueries } from '@tanstack/react-query';
 import { apiService } from '../services/api';
-import { MetaCampaign, Notification } from '../types';
+import { Notification } from '../types';
 import { useAgent } from '../contexts/AgentContext';
 import { useDateRange } from '../contexts/DateRangeContext';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { showToast } from '../components/Toast';
 import { useCreativeThumbnails } from '../hooks/useCreativeThumbnails';
 import { Skeleton, MetricCardSkeleton, StatusCardSkeleton, FunnelSkeleton, ActionCardSkeleton, CreativeCardSkeleton, repeat } from '../components/Skeleton';
+import {
+  useCampaigns,
+  useNotifications,
+  useDailyBreakdown,
+  useAgeGenderBreakdown,
+  usePixelQuality,
+} from '../hooks/queries';
 
 /* ─── Sparkline Component ────────────────────────────────────────────────── */
 
@@ -124,13 +132,68 @@ const ActionCenter: React.FC = () => {
   const { selectedAgent } = useAgent();
   const { datePreset } = useDateRange();
 
-  const [campaigns, setCampaigns] = useState<MetaCampaign[]>([]);
-  const [optimization, setOptimization] = useState<any>(null);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [dailyData, setDailyData] = useState<any[]>([]);
-  const [ageGenderData, setAgeGenderData] = useState<any[]>([]);
-  const [pixelData, setPixelData] = useState<any>(null);
-  // Persist UI state across page refreshes
+  // ── Shared TanStack Query hooks ────────────────────────────────────────
+  // Same hooks used by every page; identical (agentId, datePreset) keys
+  // mean navigating to other pages doesn't re-fetch — they hit cache.
+  const campaignsQuery = useCampaigns(selectedAgent?.id, datePreset);
+  const campaigns = (campaignsQuery.data || []) as any[];
+  const loading = campaignsQuery.isLoading;
+  const error = campaignsQuery.error ? 'Failed to fetch data' : '';
+
+  const notificationsQuery = useNotifications(selectedAgent?.id);
+  const notifications: Notification[] = (notificationsQuery.data as any) || [];
+
+  // Pick the primary campaign for breakdowns: first one with spend, else first.
+  const campaignsWithData = campaigns.filter((c: any) =>
+    (c.ad_sets || []).some((as: any) => as.performance_metrics?.spend)
+  );
+  const primaryCampaign = campaignsWithData[0] || campaigns[0];
+
+  const dailyQuery = useDailyBreakdown(selectedAgent?.id, primaryCampaign?.id, datePreset);
+  const dailyData = (dailyQuery.data || []) as any[];
+
+  const ageGenderQuery = useAgeGenderBreakdown(selectedAgent?.id, primaryCampaign?.id, datePreset);
+  const ageGenderData = (ageGenderQuery.data || []) as any[];
+
+  const pixelQuery = usePixelQuality(selectedAgent?.id);
+  const pixelData = pixelQuery.data;
+
+  // Optimization: one query per campaign with spend, results merged client-side.
+  // useQueries lets us spawn N parallel queries with shared cache keys, so
+  // navigating away and back doesn't re-run them inside the staleTime window.
+  const optimizationQueries = useQueries({
+    queries: campaignsWithData.map((c: any) => ({
+      queryKey: ['optimization', selectedAgent?.id, c.id, 'all'],
+      enabled: !!selectedAgent?.id,
+      queryFn: async () => {
+        const res = await apiService.runOptimizationAnalysis(selectedAgent!.id, c.id, ['all'], false);
+        return res.data;
+      },
+    })),
+  });
+  const optimizationLoading = optimizationQueries.some(q => q.isLoading || q.isFetching);
+  const optimization = (() => {
+    const all: any[] = [];
+    let merged: any = {};
+    for (const q of optimizationQueries) {
+      const data = q.data as any;
+      if (!data) continue;
+      const recs = data?.recommendations || data?.results?.recommendations || [];
+      all.push(...recs);
+      if (data?.summary) {
+        merged = {
+          ...merged,
+          total_estimated_savings: (merged.total_estimated_savings || 0) + (data.summary.total_estimated_savings || 0),
+          total_estimated_revenue_increase: (merged.total_estimated_revenue_increase || 0) + (data.summary.total_estimated_revenue_increase || 0),
+          critical_issues: (merged.critical_issues || 0) + (data.summary.critical_issues || 0),
+          opportunities: (merged.opportunities || 0) + (data.summary.opportunities || 0),
+        };
+      }
+    }
+    return all.length > 0 ? { recommendations: all, summary: merged } : null;
+  })();
+
+  // ── Local UI state (kept across page refreshes) ────────────────────────
   const [selectedCampaignId, setSelectedCampaignIdState] = useState<string>(() => {
     try { return localStorage.getItem('aces_ac_campaign') || 'all'; } catch { return 'all'; }
   });
@@ -138,9 +201,6 @@ const ActionCenter: React.FC = () => {
     setSelectedCampaignIdState(id);
     try { localStorage.setItem('aces_ac_campaign', id); } catch {}
   };
-  const [loading, setLoading] = useState(true);
-  const [optimizationLoading, setOptimizationLoading] = useState(false);
-  const [error, setError] = useState('');
   const [expandedAction, setExpandedAction] = useState<string | null>(null);
   const [confirmedActions, setConfirmedActions] = useState<Record<string, string>>(() => {
     try { return JSON.parse(localStorage.getItem('aces_ac_confirmed') || '{}'); } catch { return {}; }
@@ -168,87 +228,11 @@ const ActionCenter: React.FC = () => {
   } | null>(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
 
-  // Fetch all data — progressive rendering: unblock the page as soon as the
-  // critical campaigns query lands, then stream secondary sections in the
-  // background. The previous version awaited a single Promise.allSettled that
-  // included the per-campaign optimization fan-out, which kept the spinner up
-  // for ~10–15s on accounts with multiple active campaigns.
-  useEffect(() => {
-    if (!selectedAgent) { setLoading(false); return; }
-    const fetchData = async () => {
-      setLoading(true);
-      setOptimizationLoading(false);
-      try {
-        const campaignsRes = await apiService.getHierarchicalCampaigns(selectedAgent.id, datePreset);
-        const rawData = campaignsRes.data;
-        const campaignList = rawData?.data?.campaigns || rawData?.campaigns || [];
-        setCampaigns(campaignList);
-        setLoading(false);
-
-        const campaignsWithData = campaignList.filter((c: any) =>
-          (c.ad_sets || []).some((as: any) => as.performance_metrics?.spend)
-        );
-        const primaryCampaign = campaignsWithData[0] || campaignList[0];
-
-        // Background fetches — each updates its own slice of state independently.
-        apiService.getNotifications(selectedAgent.id)
-          .then(res => {
-            const notifs = res.data;
-            setNotifications(Array.isArray(notifs) ? notifs : []);
-          })
-          .catch(() => {});
-
-        if (primaryCampaign) {
-          apiService.getDailyBreakdown(selectedAgent.id, primaryCampaign.id, datePreset)
-            .then(res => setDailyData(res.data?.daily_data || []))
-            .catch(() => {});
-
-          apiService.getAgeGenderBreakdown(selectedAgent.id, primaryCampaign.id, datePreset)
-            .then(res => setAgeGenderData(res.data?.breakdowns || []))
-            .catch(() => {});
-        }
-
-        apiService.getPixelQuality(selectedAgent.id)
-          .then(res => setPixelData(res.data?.data || null))
-          .catch(() => {});
-
-        if (campaignsWithData.length > 0) {
-          setOptimizationLoading(true);
-          const optPromises = campaignsWithData.map((c: any) =>
-            apiService.runOptimizationAnalysis(selectedAgent.id, c.id, ['all'], false).catch(() => null)
-          );
-          Promise.allSettled(optPromises).then(optResults => {
-            const allRecommendations: any[] = [];
-            let mergedSummary: any = {};
-            for (const optRes of optResults) {
-              if (optRes.status === 'fulfilled' && optRes.value?.data) {
-                const data = optRes.value.data;
-                const recs = data?.recommendations || data?.results?.recommendations || [];
-                allRecommendations.push(...recs);
-                if (data?.summary) {
-                  mergedSummary = {
-                    ...mergedSummary,
-                    total_estimated_savings: (mergedSummary.total_estimated_savings || 0) + (data.summary.total_estimated_savings || 0),
-                    total_estimated_revenue_increase: (mergedSummary.total_estimated_revenue_increase || 0) + (data.summary.total_estimated_revenue_increase || 0),
-                    critical_issues: (mergedSummary.critical_issues || 0) + (data.summary.critical_issues || 0),
-                    opportunities: (mergedSummary.opportunities || 0) + (data.summary.opportunities || 0),
-                  };
-                }
-              }
-            }
-            if (allRecommendations.length > 0) {
-              setOptimization({ recommendations: allRecommendations, summary: mergedSummary });
-            }
-            setOptimizationLoading(false);
-          });
-        }
-      } catch {
-        setError('Failed to fetch data');
-        setLoading(false);
-      }
-    };
-    fetchData();
-  }, [selectedAgent, datePreset]);
+  // Data fetching is now handled by the TanStack Query hooks declared above.
+  // Layer 3: each hook has a stable cache key (e.g. ['campaigns', agentId,
+  // datePreset]). Other pages (Campaigns, AdSets, Ads, Top Creatives) using
+  // the same hooks share the cache, so navigation never re-fetches within
+  // the 5-min staleTime window.
 
   // ── Derived stats ──────────────────────────────────────────────
   // Filter campaigns by dropdown selection
@@ -303,7 +287,7 @@ const ActionCenter: React.FC = () => {
   const trueProfit = totalRevenue - totalSpend;
   const cpa = totalPurchases > 0 ? totalSpend / totalPurchases : 0;
 
-  const recommendations = optimization?.recommendations || optimization?.results?.recommendations || [];
+  const recommendations = optimization?.recommendations || [];
   const totalEstImpact = recommendations.reduce((sum: number, r: any) => sum + (r.estimated_savings || 0) + (r.estimated_revenue_increase || 0), 0);
 
   // ── Sparkline data from daily breakdown ────────────────────────

@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
 import { authenticate, requireRoles, AuthRequest } from '../middleware/auth';
-import { Agent } from '../models';
+import { Agent, AdSet } from '../models';
 import { config } from '../config';
 import axios from 'axios';
 import { calculateCampaignHealth } from '../utils/campaignOptimizer';
@@ -29,11 +29,20 @@ router.post('/health', authenticate, requireRoles('USER', 'ADMIN'), async (req: 
       return res.status(403).json({ detail: 'Access denied' });
     }
     
-    // Fetch campaign and ad sets data from agent
-    const agentUrl = `${config.agent.baseUrl}/meta/campaigns/${campaign_id}/adsets`;
-    const response = await axios.get(agentUrl, { timeout: 15000 });
-    const adSets = response.data?.ad_sets || response.data?.data || [];
-    
+    // Read ad sets from Mongo (populated by Layer 3 sync). Falls back to
+    // the live agent call when Mongo has nothing — preserves the original
+    // behavior for cold-start / first-load scenarios.
+    let adSets = await AdSet.find({ agent_id, campaign_id }).lean();
+    if (adSets.length === 0) {
+      try {
+        const agentUrl = `${config.agent.baseUrl}/meta/campaigns/${campaign_id}/adsets`;
+        const response = await axios.get(agentUrl, { timeout: 15000 });
+        adSets = response.data?.ad_sets || response.data?.data || [];
+      } catch (e) {
+        // Fall through — adSets stays empty and we return the 404 below.
+      }
+    }
+
     if (adSets.length === 0) {
       return res.status(404).json({ detail: 'No ad sets found for this campaign' });
     }

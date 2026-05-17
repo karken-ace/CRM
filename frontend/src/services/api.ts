@@ -100,6 +100,11 @@ class ApiService {
     return this.api.get('/api/agents/');
   }
 
+  /** Force the agent to do an immediate Meta sync (backs the Refresh button). */
+  async triggerSync(agentId: string): Promise<{ data: { status: string; counts?: any; synced_at?: string } }> {
+    return this.api.post('/api/sync/trigger', { agent_id: agentId });
+  }
+
   async createAgent(agent: AgentCreate): Promise<{ data: Agent }> {
     return this.api.post('/api/agents/', agent);
   }
@@ -213,6 +218,13 @@ class ApiService {
       agent_id: agentId,
       creative_ids: creativeIds,
     });
+  }
+
+  /** Direct MP4 URL for an ad — extracted from Meta's preview iframe so we
+   *  can render <video> tags client-side without embedding the full Meta
+   *  iframe (which loads ~1MB of FB JS and spams the console). */
+  async getAdVideoUrl(agentId: string, adId: string): Promise<{ data: { status: string; video_url?: string; message?: string } }> {
+    return this.api.get(`/meta/ads/${adId}/video-url?agent_id=${agentId}`);
   }
 
   async getAdPreview(agentId: string, adId: string, adFormat: string = 'DESKTOP_FEED_STANDARD'): Promise<{ data: any }> {

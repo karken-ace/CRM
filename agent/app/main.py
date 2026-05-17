@@ -17,6 +17,16 @@ import requests
 from fastapi import FastAPI
 from pydantic import BaseModel
 
+# L2 persistent cache — used to memoize expensive Meta-iframe extraction
+# results. Optional: falls back to no-op when pymongo/MONGODB_URI is missing.
+try:
+    from app import meta_cache as _meta_cache
+except ImportError:
+    try:
+        import meta_cache as _meta_cache
+    except ImportError:
+        _meta_cache = None
+
 # Handle imports for both standalone and module execution
 try:
     from .meta_client import MetaAPIClient
@@ -226,40 +236,124 @@ async def pull_commands_loop():
             await asyncio.sleep(backoff)
 
 
+def _warm_video_urls(campaigns: List[Dict[str, Any]]) -> None:
+    """Pre-extract MP4 URLs for every video ad whose URL isn't already cached.
+    Runs as part of each L3 sync so the Top Creatives page renders video
+    cards as actual playing videos on first visit, instead of waiting
+    20+s per card during user interaction.
+
+    Filters to video creatives only (via the cheap thumbnails batch
+    endpoint — already cached by L2) so we don't waste 20s per image ad
+    that would extract to None anyway. Skips ads already in cache. Sleeps
+    briefly between cold extractions to keep Meta rate-limit pressure low.
+    """
+    if _meta_cache is None:
+        return
+
+    # 1. Collect creative_id → ad_id mapping.
+    creative_to_ad: Dict[str, str] = {}
+    for c in campaigns or []:
+        for a in (c.get("ad_sets") or []):
+            for ad in (a.get("ads") or []):
+                cid = (ad.get("creative") or {}).get("id")
+                ad_id = ad.get("id")
+                if cid and ad_id and cid not in creative_to_ad:
+                    creative_to_ad[cid] = ad_id
+
+    if not creative_to_ad:
+        return
+
+    # 2. Filter to video ads via the cached thumbnails endpoint.
+    try:
+        metadata = meta_client.get_creative_thumbnails(list(creative_to_ad.keys()))
+    except Exception as e:
+        logger.warning(f"L3 warm-up: thumbnails fetch failed: {e}")
+        return
+    video_ad_ids: List[str] = []
+    for cid, info in (metadata or {}).items():
+        if (info or {}).get("is_video"):
+            ad_id = creative_to_ad.get(cid)
+            if ad_id:
+                video_ad_ids.append(ad_id)
+
+    # 3. Warm each. Skip ads already in cache (positive or negative result).
+    warmed = skipped = failed = 0
+    for ad_id in video_ad_ids:
+        cache_key = f"_xfromp:{ad_id}:any"
+        if _meta_cache.get(cache_key) is not None:
+            skipped += 1
+            continue
+        try:
+            url = _extract_mp4_url_from_preview(ad_id)
+            if url:
+                warmed += 1
+            else:
+                # Cache negative so we don't retry every cycle.
+                _meta_cache.set(cache_key, {"url": None}, 1800)
+                failed += 1
+        except Exception:
+            failed += 1
+        time.sleep(1)  # bounded rate ~60/min
+    print(
+        f"L3 warm-up: {len(video_ad_ids)} video ads "
+        f"(warmed={warmed} already-fresh={skipped} no-url={failed})"
+    )
+
+
 async def sync_meta_data_loop():
-    """Sync Meta data every 5 minutes"""
+    """Layer 3 hierarchical sync — every 5 min pulls the full campaigns ->
+    ad_sets -> ads tree from Meta and writes it to Mongo collections that
+    the dashboard reads from. Hits the same Meta endpoint the dashboard
+    used to call directly, but now only the agent calls it (once per
+    interval, regardless of how many users are clicking)."""
+    from app import db_sync as _db_sync
+
+    # Run on a separate thread executor since meta_client is sync (requests).
+    import functools
+    loop = asyncio.get_event_loop()
+
     async with httpx.AsyncClient() as client:
         while True:
             try:
-                # Test Meta connection
-                if meta_client.test_connection():
-                    # Get account info
-                    account_info = meta_client.get_ad_account_info()
-                    
-                    # Get campaigns
-                    campaigns = meta_client.get_campaigns(limit=10)
-                    
-                    # Send data to CRM
-                    sync_data = {
-                        "meta_connected": True,
-                        "account_info": account_info,
-                        "campaigns": campaigns,
-                        "last_sync": datetime.utcnow().isoformat() + "Z"
-                    }
-                    
-                    await post(client, f"/api/agents/{AGENT_ID}/meta:sync", sync_data)
-                    print(f"Synced Meta data: {len(campaigns)} campaigns")
+                # Pull hierarchical structure (cached by L1/L2 if a recent
+                # call already populated it).
+                campaigns = await loop.run_in_executor(
+                    None,
+                    functools.partial(meta_client.get_campaigns_detailed, 100, "last_30d"),
+                )
+                if campaigns:
+                    counts = _db_sync.upsert_hierarchical(current_agent_id, campaigns)
+                    print(
+                        f"L3 sync: {counts['campaigns']} campaigns, "
+                        f"{counts['ad_sets']} ad sets, {counts['ads']} ads -> Mongo"
+                    )
+                    # Also tell the backend the agent's Meta connection is healthy
+                    try:
+                        await post(client, f"/api/agents/{AGENT_ID}/meta:sync", {
+                            "meta_connected": True,
+                            "last_sync": datetime.utcnow().isoformat() + "Z",
+                            "synced_counts": counts,
+                        })
+                    except Exception:
+                        pass  # heartbeat-style ping; best-effort
+
+                    # NOTE: video-URL warm-up was removed — it shared the
+                    # FastAPI threadpool with foreground extraction requests
+                    # and could block hover/auto-fetch responses for minutes
+                    # on accounts with many video ads. The frontend's
+                    # useQueries fires fetches in parallel on page mount
+                    # instead, and the L2 Mongo cache holds results across
+                    # sessions so subsequent visits are sub-second.
                 else:
-                    print("Meta API connection failed")
-                    
+                    print("L3 sync: hierarchical fetch returned empty (likely rate-limited); will retry next cycle")
+
             except Exception as e:
-                print(f"Failed to sync Meta data: {e}")
-            
-            # Wait 30 minutes before next sync. Meta's "development_access" tier
-            # gives a tight rolling-1h budget for ads_management; combined with
-            # user-driven hierarchical fetches, syncing every 5 min was draining
-            # the budget and starving the UI.
-            await asyncio.sleep(1800)
+                print(f"L3 sync failed: {e}")
+
+            # Every 5 min. Hits Meta at most once per interval regardless of
+            # how many users are loading dashboards — replaces the per-user
+            # fan-out that was driving the rate-limit cliff.
+            await asyncio.sleep(300)
 
 
 @app.on_event("startup")
@@ -280,6 +374,49 @@ async def on_startup():
 @app.get("/healthz")
 def healthz():
     return {"status": "ok", "time": datetime.utcnow().isoformat() + "Z"}
+
+
+@app.post("/sync/trigger")
+def sync_trigger():
+    """Force an immediate hierarchical sync — bypasses the 5-min loop cadence.
+    Used by the dashboard's Refresh button so users can pull truly-current
+    Meta state on demand rather than waiting up to 5 min for the next loop.
+    Returns the counts that were written (and removed) so the caller can
+    show how much state changed.
+
+    Resilience: if the hierarchical fetch comes back with campaigns but no
+    nested ad_sets/ads (typical when Meta rate-limited the secondary
+    queries), we re-attempt per-campaign ad_set fetches as a fallback.
+    Without this, a single rate-limited hierarchical leaves the dashboard
+    showing empty even though prior data was valid.
+    """
+    from app import db_sync as _db_sync
+    try:
+        campaigns = meta_client.get_campaigns_detailed(100, "last_30d")
+        if not campaigns:
+            return {"status": "error", "message": "Meta returned no campaigns (likely rate-limited; retry in ~30s)"}
+
+        # Fallback: backfill ad_sets per-campaign when the hierarchical
+        # response was partial. Each per-campaign call is cache-aware via L2.
+        nested_count = sum(len(c.get("ad_sets") or []) for c in campaigns)
+        if nested_count == 0:
+            logger.info("Hierarchical returned 0 ad_sets; attempting per-campaign fallback")
+            for c in campaigns:
+                try:
+                    ad_sets = meta_client.get_ad_sets(c["id"], limit=500, date_preset="last_30d")
+                    if ad_sets:
+                        c["ad_sets"] = ad_sets
+                except Exception as e:
+                    logger.warning(f"Per-campaign ad_set fallback failed for {c.get('id')}: {e}")
+
+        counts = _db_sync.upsert_hierarchical(current_agent_id, campaigns)
+        return {
+            "status": "success",
+            "synced_at": datetime.utcnow().isoformat() + "Z",
+            "counts": counts,
+        }
+    except Exception as e:
+        return {"status": "error", "message": f"Sync failed: {e}"}
 
 @app.get("/meta/test")
 def test_meta_connection():
@@ -362,11 +499,7 @@ def get_hierarchical_campaigns(date_preset: str = "last_30d"):
 @app.get("/meta/test/hierarchical")
 def test_hierarchical_structure():
     """Test endpoint to verify Meta API integration with detailed hierarchical display"""
-    try:
-        # Test connection first
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
-        
+    try:        
         # Get account info
         account_info = meta_client.get_ad_account_info()
         
@@ -459,11 +592,7 @@ def test_hierarchical_structure():
 @app.get("/meta/test/simple")
 def test_simple_campaigns():
     """Simple test endpoint that just shows campaigns without nested data"""
-    try:
-        # Test connection first
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
-        
+    try:        
         # Get account info
         account_info = meta_client.get_ad_account_info()
         
@@ -499,10 +628,6 @@ def get_campaign_adsets(campaign_id: str, date_preset: str = "last_30d"):
         date_preset: Date range for insights (e.g., 'last_30d', 'last_7d', 'today')
     """
     try:
-        # Test connection first
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
-
         # Get ad sets for the specific campaign with performance metrics
         ad_sets = meta_client.get_ad_sets(campaign_id, limit=50, date_preset=date_preset)
 
@@ -529,11 +654,7 @@ def get_campaign_adsets(campaign_id: str, date_preset: str = "last_30d"):
 @app.get("/meta/adsets/{adset_id}/ads")
 def get_adset_ads(adset_id: str):
     """Get ads for a specific ad set"""
-    try:
-        # Test connection first
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
-        
+    try:        
         # Get ads for the specific ad set
         ads = meta_client.get_ads(adset_id, limit=50)
         
@@ -563,8 +684,6 @@ def get_adset_ads(adset_id: str):
 def get_age_gender_breakdown(campaign_id: str, date_preset: str = "last_7d"):
     """Get performance breakdown by age and gender for a campaign"""
     try:
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
         data = meta_client.get_age_gender_breakdown(campaign_id, date_preset=date_preset)
         return {"status": "success", "campaign_id": campaign_id, "breakdowns": data}
     except Exception as e:
@@ -574,8 +693,6 @@ def get_age_gender_breakdown(campaign_id: str, date_preset: str = "last_7d"):
 def get_platform_breakdown_endpoint(campaign_id: str, date_preset: str = "last_7d"):
     """Get performance breakdown by platform for a campaign"""
     try:
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
         data = meta_client.get_platform_breakdown(campaign_id, date_preset=date_preset)
         return {"status": "success", "campaign_id": campaign_id, "breakdowns": data}
     except Exception as e:
@@ -585,8 +702,6 @@ def get_platform_breakdown_endpoint(campaign_id: str, date_preset: str = "last_7
 def get_daily_breakdown_endpoint(campaign_id: str, date_preset: str = "last_7d"):
     """Get daily performance breakdown for sparkline/trend data"""
     try:
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
         data = meta_client.get_daily_breakdown(campaign_id, date_preset=date_preset)
         return {"status": "success", "campaign_id": campaign_id, "daily_data": data}
     except Exception as e:
@@ -596,8 +711,6 @@ def get_daily_breakdown_endpoint(campaign_id: str, date_preset: str = "last_7d")
 def get_hourly_breakdown_endpoint(campaign_id: str, date_preset: str = "last_7d"):
     """Get hourly performance breakdown for dayparting analysis"""
     try:
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
         data = meta_client.get_hourly_breakdown(campaign_id, date_preset=date_preset)
         return {"status": "success", "campaign_id": campaign_id, "hourly_data": data}
     except Exception as e:
@@ -607,8 +720,6 @@ def get_hourly_breakdown_endpoint(campaign_id: str, date_preset: str = "last_7d"
 def get_time_comparison_endpoint(campaign_id: str):
     """Get time comparison insights (last 7d vs last 30d) for trend analysis"""
     try:
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
         data = meta_client.get_time_comparison_insights(campaign_id)
         return {"status": "success", "campaign_id": campaign_id, "comparison": data}
     except Exception as e:
@@ -618,8 +729,6 @@ def get_time_comparison_endpoint(campaign_id: str):
 def get_pixel_quality_endpoint():
     """Get pixel health and event quality statistics"""
     try:
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
         data = meta_client.get_pixel_quality()
         return {"status": "success", "data": data}
     except Exception as e:
@@ -638,9 +747,6 @@ def get_creative_thumbnails_endpoint(request: CreativeThumbnailsRequest):
     which only includes creative {id} without thumbnail URLs.
     """
     try:
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
-
         creative_ids = request.creative_ids
         if not creative_ids:
             return {"status": "success", "thumbnails": {}}
@@ -665,6 +771,26 @@ def get_creative_thumbnails_endpoint(request: CreativeThumbnailsRequest):
         return {"status": "error", "message": f"Failed to get thumbnails: {str(e)}"}
 
 
+@app.get("/meta/ads/{ad_id}/video-url")
+def get_ad_video_url(ad_id: str):
+    """Return a direct MP4 URL for an ad, extracted from the authenticated
+    preview iframe. Lets the frontend render a clean <video> tag instead
+    of embedding Meta's full preview iframe (which loads ~1MB of FB JS
+    and spams the browser console with internal errors like
+    `useCometRouterIsPermalink` and unrelated 404s).
+
+    Returns {status, video_url} on success. video_url is a time-limited
+    fbcdn signed URL; the caller should use it immediately and not persist.
+    """
+    try:
+        url = _extract_mp4_url_from_preview(ad_id)
+        if not url:
+            return {"status": "error", "message": "No video URL extractable for this ad"}
+        return {"status": "success", "video_url": url}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
 @app.get("/meta/ads/{ad_id}/preview")
 def get_ad_preview(ad_id: str, ad_format: str = "MOBILE_FEED_STANDARD"):
     """Get an interactive preview iframe for an ad.
@@ -683,9 +809,6 @@ def get_ad_preview(ad_id: str, ad_format: str = "MOBILE_FEED_STANDARD"):
         {status, ad_id, ad_format, iframe_html, iframe_src}
     """
     try:
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
-
         # Call Meta's /{ad_id}/previews endpoint
         endpoint = f"{ad_id}/previews?ad_format={ad_format}"
         response = meta_client._make_request(endpoint)
@@ -804,23 +927,23 @@ def _extract_mp4_url_from_preview(ad_id: str, expected_video_id: Optional[str] =
     and only accept a URL whose video matches ``expected_video_id`` (the
     one ``get_creative_video_url`` resolved from the creative's metadata).
 
-    Flow:
-      1. For each candidate ad_format, fetch the previews API and grab
-         the iframe URL.
-      2. Fetch the iframe HTML (~700 KB SSR'd page with embedded JSON).
-      3. Find ``"videoID":<digits>`` in the HTML — this is the video Meta
-         actually rendered into THAT placement's preview.
-      4. If the rendered videoID matches ``expected_video_id`` (or the
-         caller passed no expectation), extract ``videoURIHD`` /
-         ``videoURISD`` and return.
-      5. Otherwise, skip this ad_format and try the next.
-
-    Returns None if no ad_format yielded a matching video. The caller
-    falls back to Mode B (thumbnail+copy) with a clear demo_reason.
+    The result is cached in meta_cache for ~30 min keyed by (ad_id,
+    expected_video_id). The iframe HTML fetch is the slowest part of the
+    pipeline (~700 KB from business.facebook.com) and isn't cached by
+    Layer 2 since it's a direct ``requests.get``. Caching the final
+    extracted URL avoids the cost on every hover.
     """
     import re as _re
     import json as _json
     import requests as _req
+
+    # Layer-2-style cache for the final result. fbcdn signed URLs are
+    # typically valid for ~24h so a 30-minute cache is conservative.
+    _cache_key = f"_xfromp:{ad_id}:{expected_video_id or 'any'}"
+    if _meta_cache is not None:
+        cached = _meta_cache.get(_cache_key)
+        if cached is not None:
+            return cached.get("url") if isinstance(cached, dict) else cached
 
     # Order matters: STORY and INSTAGRAM_STANDARD are most likely to render
     # the original creative video; MOBILE_FEED can substitute a campaign-
@@ -870,13 +993,18 @@ def _extract_mp4_url_from_preview(ad_id: str, expected_video_id: Optional[str] =
 
             if expected_video_id and str(expected_video_id) in video_ids_here:
                 logger.info(f"Preview iframe match for ad {ad_id}: ad_format={fmt}, video_id={expected_video_id}")
+                if _meta_cache is not None:
+                    _meta_cache.set(_cache_key, {"url": url}, 1800)  # 30 min
                 return url
 
-            # Remember the first url we found in case the caller has no
-            # expectation — but never substitute a non-matching video when
-            # an expectation was given.
-            if not expected_video_id and fallback_url is None:
-                fallback_url = url
+            # When the caller has no expectation (e.g. Top Creatives hover
+            # preview), return the first URL we find — no need to iterate
+            # through every ad_format. Cuts hot-path latency from ~30s
+            # (all 4 iframes fetched) to ~3-7s (one iframe).
+            if not expected_video_id:
+                if _meta_cache is not None:
+                    _meta_cache.set(_cache_key, {"url": url}, 1800)
+                return url
         except Exception as e:
             logger.warning(f"Preview-iframe extraction failed for ad {ad_id}, format {fmt}: {e}")
             continue
@@ -887,7 +1015,7 @@ def _extract_mp4_url_from_preview(ad_id: str, expected_video_id: Optional[str] =
             f"expected={expected_video_id} seen={sorted(seen_video_ids)} — falling back to Mode B"
         )
         return None
-    return fallback_url
+    return None
 
 
 def _analyze_from_copy_and_thumbnail(creative_id: str, video_info: Dict[str, Any]) -> Dict[str, Any]:
@@ -1043,9 +1171,6 @@ def clone_analyze_creative(request: CloneAnalyzeRequest):
     creative_id = request.creative_id
 
     try:
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
-
         # Step 1: Get creative metadata (video_id + source URL when available +
         # ad copy as fallback context).
         video_info = meta_client.get_creative_video_url(creative_id)
@@ -1292,11 +1417,7 @@ class AdSetBudgetUpdate(BaseModel):
 @app.put("/meta/adsets/{adset_id}/status")
 def update_adset_status(adset_id: str, status_data: AdSetStatusUpdate):
     """Update the status of an ad set"""
-    try:
-        # Test connection first
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
-        
+    try:        
         status = status_data.status
         if not status:
             return {"status": "error", "message": "Status is required"}
@@ -1350,9 +1471,6 @@ def update_ad_status_endpoint(ad_id: str, status_data: AdStatusUpdate):
     Ref: https://developers.facebook.com/docs/marketing-api/reference/adgroup#Updating
     """
     try:
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
-
         status = status_data.status
         if status not in ("ACTIVE", "PAUSED", "ARCHIVED", "DELETED"):
             return {"status": "error", "message": "Invalid status. Must be ACTIVE, PAUSED, ARCHIVED, or DELETED"}
@@ -1388,10 +1506,6 @@ def update_ad_status_endpoint(ad_id: str, status_data: AdStatusUpdate):
 def update_adset_budget(adset_id: str, budget_data: AdSetBudgetUpdate):
     """Update the budget of an ad set"""
     try:
-        # Test connection first
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
-
         if budget_data.daily_budget is None and budget_data.lifetime_budget is None:
             return {"status": "error", "message": "At least one budget type (daily_budget or lifetime_budget) is required"}
 
@@ -1489,9 +1603,6 @@ def create_automated_rule(rule_data: AutomatedRuleCreate):
     Reference: https://developers.facebook.com/docs/marketing-api/reference/ad-rules-library/
     """
     try:
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
-
         result = meta_client.create_automated_rule(
             name=rule_data.name,
             evaluation_spec=rule_data.evaluation_spec,
@@ -1519,9 +1630,6 @@ def create_automated_rule(rule_data: AutomatedRuleCreate):
 def get_automated_rules():
     """Get all automated rules for the ad account"""
     try:
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
-
         rules = meta_client.get_automated_rules()
 
         return {
@@ -1541,9 +1649,6 @@ def get_automated_rules():
 def delete_automated_rule(rule_id: str):
     """Delete an automated rule from Meta's servers"""
     try:
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
-
         result = meta_client.delete_automated_rule(rule_id)
 
         return {
@@ -1567,9 +1672,6 @@ class RuleStatusUpdate(BaseModel):
 def update_automated_rule_status(rule_id: str, status_data: RuleStatusUpdate):
     """Update the status of an automated rule on Meta's servers"""
     try:
-        if not meta_client.test_connection():
-            return {"status": "error", "message": "Meta API connection failed"}
-
         if status_data.status not in ['ENABLED', 'DISABLED']:
             return {"status": "error", "message": "Status must be ENABLED or DISABLED"}
 

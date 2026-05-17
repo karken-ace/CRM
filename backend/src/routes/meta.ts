@@ -1,8 +1,13 @@
 import { Router, Response } from 'express';
-import { Agent } from '../models';
+import { Agent, Campaign, AdSet, Ad } from '../models';
 import { authenticate, requireRoles, AuthRequest, verifyAgentRequest } from '../middleware/auth';
 import { config } from '../config';
 import axios from 'axios';
+
+// Layer 3 staleness threshold: if Mongo's most recent sync for this agent
+// is within MONGO_FRESH_MS, serve from Mongo. Otherwise fall back to a live
+// agent call so first-time / stale-deploy users still get data.
+const MONGO_FRESH_MS = 15 * 60 * 1000; // 15 min
 
 const router = Router();
 
@@ -187,7 +192,18 @@ router.get('/insights', authenticate, requireRoles('USER', 'ADMIN'), async (req:
   }
 });
 
-// Get hierarchical campaigns
+/**
+ * Get hierarchical campaigns — Layer 3 read path.
+ *
+ * Reads campaigns + nested ad_sets + nested ads from Mongo (populated by
+ * the agent's scheduled sync_meta_data_loop). When Mongo has data that's
+ * fresher than MONGO_FRESH_MS, serves it directly — typical response time
+ * <100ms vs ~10-60s for the live Meta path.
+ *
+ * Falls back to a live agent call when Mongo is empty or stale (e.g. fresh
+ * deploy, sync hasn't completed yet, agent has been down). This preserves
+ * the old behavior for first-load scenarios per Q4 of the Layer 3 plan.
+ */
 router.get('/campaigns/hierarchical', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRequest, res: Response) => {
   try {
     const { agent_id, date_preset } = req.query;
@@ -195,9 +211,58 @@ router.get('/campaigns/hierarchical', authenticate, requireRoles('USER', 'ADMIN'
       return res.status(400).json({ detail: 'agent_id is required' });
     }
     const datePreset = typeof date_preset === 'string' ? date_preset : 'last_30d';
+
+    const agent = await Agent.findOne({ id: agent_id });
+    if (!agent) {
+      return res.status(404).json({ detail: 'Agent not found' });
+    }
+
+    // Try Mongo first.
+    const mongoCampaigns = await Campaign.find({ agent_id }).lean();
+    if (mongoCampaigns.length > 0) {
+      // Find the freshest sync timestamp across this agent's campaigns.
+      const lastSync = mongoCampaigns.reduce((max: Date, c: any) =>
+        c.last_synced_at && c.last_synced_at > max ? c.last_synced_at : max,
+        new Date(0)
+      );
+      const ageMs = Date.now() - lastSync.getTime();
+      if (ageMs < MONGO_FRESH_MS) {
+        // Re-assemble the hierarchical tree the dashboard expects: each
+        // campaign carries its ad_sets array, each ad_set carries its ads.
+        const campaignIds = mongoCampaigns.map((c: any) => c.id);
+        const [allAdSets, allAds] = await Promise.all([
+          AdSet.find({ agent_id, campaign_id: { $in: campaignIds } }).lean(),
+          Ad.find({ agent_id, campaign_id: { $in: campaignIds } }).lean(),
+        ]);
+        const adsByAdSet: Record<string, any[]> = {};
+        for (const ad of allAds) {
+          (adsByAdSet[(ad as any).ad_set_id] ||= []).push(ad);
+        }
+        const adSetsByCampaign: Record<string, any[]> = {};
+        for (const as of allAdSets) {
+          const id = (as as any).id;
+          const cid = (as as any).campaign_id;
+          (adSetsByCampaign[cid] ||= []).push({ ...as, ads: adsByAdSet[id] || [] });
+        }
+        const campaignsTree = mongoCampaigns.map((c: any) => ({
+          ...c,
+          ad_sets: adSetsByCampaign[c.id] || [],
+        }));
+        return res.json({
+          status: 'success',
+          source: 'mongo',
+          last_synced_at: lastSync.toISOString(),
+          age_seconds: Math.round(ageMs / 1000),
+          data: { campaigns: campaignsTree },
+        });
+      }
+      // Stale — fall through to live fetch below.
+    }
+
+    // Fallback: live agent call. Wraps the agent's hierarchical endpoint.
     const endpoint = date_preset ? `campaigns/hierarchical?date_preset=${datePreset}` : 'campaigns/hierarchical';
     const data = await getAgentMetaData(agent_id, endpoint);
-    res.json(data);
+    res.json({ ...data, source: 'live' });
   } catch (error: any) {
     if (error.message === 'Agent not found') {
       return res.status(404).json({ detail: error.message });
@@ -350,6 +415,20 @@ router.put('/adsets/:adset_id/status', authenticate, requireRoles('USER', 'ADMIN
     
     const data = await updateAgentMetaData(agent_id, `adsets/${adset_id}/status`, { status });
     console.log('Update ad set status response:', data);
+
+    // After a successful mutation, immediately reflect the new status in
+    // Mongo so the dashboard's next read returns it without waiting for the
+    // 5-min sync cycle. Optimistic frontend writes already flip the UI; this
+    // keeps backend state consistent across page reloads, other tabs, etc.
+    try {
+      await AdSet.updateOne(
+        { id: adset_id, agent_id },
+        { $set: { status, effective_status: status, last_synced_at: new Date() } }
+      );
+    } catch (e) {
+      console.warn('Mongo AdSet patch after mutation failed (non-fatal):', e);
+    }
+
     res.json(data);
   } catch (error: any) {
     console.error('Update ad set status error:', error);
@@ -395,6 +474,19 @@ router.put('/ads/:ad_id/status', authenticate, requireRoles('USER', 'ADMIN'), as
     }
 
     const data = await updateAgentMetaData(agent_id, `ads/${ad_id}/status`, { status });
+
+    // Mirror the change into Mongo so the dashboard reflects it immediately
+    // on next read. Frontend optimistic updates handle the in-flight UX;
+    // this keeps backend state consistent across reloads/tabs.
+    try {
+      await Ad.updateOne(
+        { id: ad_id, agent_id },
+        { $set: { status, effective_status: status, last_synced_at: new Date() } }
+      );
+    } catch (e) {
+      console.warn('Mongo Ad patch after mutation failed (non-fatal):', e);
+    }
+
     res.json(data);
   } catch (error: any) {
     console.error('Update ad status error:', error);
@@ -481,6 +573,20 @@ router.get('/pixel-quality', authenticate, requireRoles('USER', 'ADMIN'), async 
     const { agent_id } = req.query;
     if (!agent_id || typeof agent_id !== 'string') return res.status(400).json({ detail: 'agent_id is required' });
     const data = await getAgentMetaData(agent_id, 'pixel-quality');
+    res.json(data);
+  } catch (error: any) { breakdownErrorHandler(error, res); }
+});
+
+// Ad video URL — direct MP4, extracted from Meta's preview iframe. Lets
+// the frontend render a clean <video> tag instead of embedding the full
+// Meta preview iframe (which loads ~1MB of FB JS and pollutes the browser
+// console with internal errors from useCometRouterIsPermalink etc).
+router.get('/ads/:ad_id/video-url', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRequest, res: Response) => {
+  try {
+    const { agent_id } = req.query;
+    const { ad_id } = req.params;
+    if (!agent_id || typeof agent_id !== 'string') return res.status(400).json({ detail: 'agent_id is required' });
+    const data = await getAgentMetaData(agent_id, `ads/${ad_id}/video-url`);
     res.json(data);
   } catch (error: any) { breakdownErrorHandler(error, res); }
 });

@@ -12,7 +12,7 @@ async function createAdminUser() {
     if (existingAdmin) {
       console.log('Admin user already exists!');
       existingAdmin.password_hash = await hashPassword('apec#+4F3v?Ro:=e:G)8');
-      existingAdmin.updated_at = new Date();
+      (existingAdmin as any).updated_at = new Date();
 
       await existingAdmin.save();
       process.exit(0);

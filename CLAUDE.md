@@ -70,7 +70,7 @@ All return `OptimizationRecommendation` objects with: `type`, `priority` (CRITIC
 
 **AI Integration** (`utils/ai.ts`): OpenAI for generating natural-language insights, AI Rule Chatbot (translates user intent to structured rules), and creative analysis (per-creative AI insights). AI is NOT used for budget/optimization decisions.
 
-**Clone Winner** (planned): Two-step AI pipeline for creative cloning. Step 1: Google Gemini 2.5 Flash watches winning video ad → returns structured analysis (transcript, storyboard, hook, marketing psychology). Step 2: Claude Sonnet generates 5 new video concepts using the analysis as a blueprint. Analysis stored permanently per ad_id; concepts cached per (ad_id, date_range) for 30 days. See `.claude/clone-winner.md` for full spec.
+**Clone Winner** (implemented): Two-step AI pipeline for creative cloning. Step 1: Google Gemini 2.5 Flash watches winning video ad → returns structured analysis (transcript, storyboard, hook, marketing psychology). Step 2: Claude Sonnet generates 5 new video concepts using the analysis as a blueprint. Analysis stored permanently per ad_id; concepts cached per (ad_id, date_range) for 30 days. For ads where Meta gates the MP4 source URL (cross-posted Reels), the agent recovers the video via authenticated preview-iframe extraction with video_id matching. Routes: backend `/api/clone-winner`, agent `/meta/creatives/clone-analyze`. Frontend: `CloneWinnerPanel.tsx`. See `.claude/clone-winner.md` for full spec.
 
 **Background Tasks** (`tasks/`): Scheduled via `node-cron` for optimization analysis, metric collection, and health checks.
 

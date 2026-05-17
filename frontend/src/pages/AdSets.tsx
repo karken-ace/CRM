@@ -7,6 +7,9 @@ import CampaignRules from '../components/CampaignRules';
 import AIRuleChatbot from '../components/AIRuleChatbot';
 import { showToast } from '../components/Toast';
 import { Skeleton, ListRowSkeleton, repeat } from '../components/Skeleton';
+import ErrorBanner from '../components/ErrorBanner';
+import { useCampaigns, queryKeys } from '../hooks/queries';
+import { useQueryClient } from '@tanstack/react-query';
 
 /* ─── Helpers ────────────────────────────────────────────────────────────── */
 
@@ -38,8 +41,14 @@ function getCostPerResult(m: any): string {
 const AdSets: React.FC = () => {
   const { selectedAgent } = useAgent();
   const { datePreset } = useDateRange();
-  const [campaigns, setCampaigns] = useState<MetaCampaign[]>([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
+
+  // Shared cache — same hook is used by Action Center, Campaigns, Ads,
+  // Top Creatives. One fetch per session per (agent, datePreset).
+  const campaignsQuery = useCampaigns(selectedAgent?.id, datePreset);
+  const campaigns = (campaignsQuery.data || []) as MetaCampaign[];
+  const loading = campaignsQuery.isLoading;
+
   const [campaignFilter, setCampaignFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [updatingAdSets, setUpdatingAdSets] = useState<Set<string>>(new Set());
@@ -47,17 +56,16 @@ const AdSets: React.FC = () => {
   const [chatbotCampaign, setChatbotCampaign] = useState<any>(null);
   const [rulesRefreshToken, setRulesRefreshToken] = useState(0);
 
-  useEffect(() => {
-    if (!selectedAgent) { setLoading(false); return; }
-    setLoading(true);
-    apiService.getHierarchicalCampaigns(selectedAgent.id, datePreset)
-      .then(res => {
-        const list = res.data?.data?.campaigns || res.data?.campaigns || [];
-        setCampaigns(list);
-      })
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, [selectedAgent, datePreset]);
+  // Patch the shared cache when an ad set mutates so every page that reads
+  // useCampaigns reflects the new status without a refetch.
+  const patchCampaignsCache = (updater: (prev: any[]) => any[]) => {
+    if (!selectedAgent?.id) return;
+    queryClient.setQueryData(queryKeys.campaigns(selectedAgent.id, datePreset), (prev: any) => {
+      // The query's cached data is the campaigns array directly.
+      const arr = Array.isArray(prev) ? prev : [];
+      return updater(arr);
+    });
+  };
 
   const allAdSets = campaigns.flatMap(c =>
     (c.ad_sets || []).map((as: any) => ({ ...as, campaignName: c.name, campaignId: c.id }))
@@ -69,19 +77,36 @@ const AdSets: React.FC = () => {
     return true;
   });
 
+  // Optimistic toggle: flip the cache first so the UI updates instantly,
+  // then fire the mutation. If Meta rejects, roll back the cache and toast.
+  // Per Q1 (a) of the Layer 3 plan: optimistic UI > confirmed UI for this app.
   const handleStatusToggle = async (adSet: any) => {
     if (!selectedAgent || updatingAdSets.has(adSet.id)) return;
-    const newStatus = adSet.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE';
+    const prevStatus = adSet.status;
+    const prevEffective = adSet.effective_status;
+    const newStatus = prevStatus === 'ACTIVE' ? 'PAUSED' : 'ACTIVE';
     setUpdatingAdSets(prev => new Set([...prev, adSet.id]));
+
+    // 1. Optimistic write — UI flips immediately.
+    patchCampaignsCache(prev => prev.map((c: any) => ({
+      ...c,
+      ad_sets: (c.ad_sets || []).map((as: any) => as.id === adSet.id
+        ? { ...as, status: newStatus, effective_status: newStatus }
+        : as),
+    })));
+
+    // 2. Send to Meta. On failure, roll back to the previous status.
     try {
       await apiService.updateAdSetStatus(selectedAgent.id, adSet.id, newStatus);
-      setCampaigns(prev => prev.map(c => ({
-        ...c,
-        ad_sets: (c.ad_sets || []).map((as: any) => as.id === adSet.id ? { ...as, status: newStatus, effective_status: newStatus } : as),
-      })));
       showToast(`${adSet.name} ${newStatus === 'ACTIVE' ? 'activated' : 'paused'}`, 'success');
     } catch {
-      showToast('Failed to update status', 'error');
+      patchCampaignsCache(prev => prev.map((c: any) => ({
+        ...c,
+        ad_sets: (c.ad_sets || []).map((as: any) => as.id === adSet.id
+          ? { ...as, status: prevStatus, effective_status: prevEffective }
+          : as),
+      })));
+      showToast('Failed to update status — reverted', 'error');
     } finally {
       setUpdatingAdSets(prev => { const s = new Set(prev); s.delete(adSet.id); return s; });
     }
@@ -109,6 +134,12 @@ const AdSets: React.FC = () => {
 
   return (
     <div className={showChatbot ? 'pr-96' : ''}>
+      {campaignsQuery.isError && (
+        <ErrorBanner
+          message="Couldn't load ad sets. Check that the agent is online or try Refresh."
+          onRetry={() => campaignsQuery.refetch()}
+        />
+      )}
       {/* Toolbar */}
       <div className="flex items-center gap-3 mb-5 flex-wrap">
         <div className="flex items-center gap-2 py-[9px] px-[14px] bg-white border border-[#E8E7E3] rounded-[10px] flex-1 max-w-[280px]">

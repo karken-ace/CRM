@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
-import { apiService } from '../services/api';
+import React, { useState } from 'react';
 import { MetaCampaign } from '../types';
 import { useAgent } from '../contexts/AgentContext';
 import { useDateRange } from '../contexts/DateRangeContext';
 import { Skeleton, ListRowSkeleton, repeat } from '../components/Skeleton';
+import ErrorBanner from '../components/ErrorBanner';
+import { useCampaigns } from '../hooks/queries';
 
 /* ─── Helpers ────────────────────────────────────────────────────────────── */
 
@@ -72,22 +73,13 @@ const statusColors: Record<string, string> = {
 const Campaigns: React.FC = () => {
   const { selectedAgent } = useAgent();
   const { datePreset } = useDateRange();
-  const [campaigns, setCampaigns] = useState<MetaCampaign[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Shared TanStack Query hook — same key as Action Center / Ads /
+  // AdSets / Top Creatives, so navigating between them is instant.
+  const campaignsQuery = useCampaigns(selectedAgent?.id, datePreset);
+  const campaigns = (campaignsQuery.data || []) as MetaCampaign[];
+  const loading = campaignsQuery.isLoading;
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
-
-  useEffect(() => {
-    if (!selectedAgent) { setLoading(false); return; }
-    setLoading(true);
-    apiService.getHierarchicalCampaigns(selectedAgent.id, datePreset)
-      .then(res => {
-        const list = res.data?.data?.campaigns || res.data?.campaigns || [];
-        setCampaigns(list);
-      })
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, [selectedAgent, datePreset]);
 
   const filtered = campaigns.filter(c => {
     if (statusFilter !== 'all' && c.effective_status !== statusFilter && c.status !== statusFilter) return false;
@@ -112,6 +104,12 @@ const Campaigns: React.FC = () => {
 
   return (
     <div>
+      {campaignsQuery.isError && (
+        <ErrorBanner
+          message="Couldn't load campaigns. Check that the agent is online or try Refresh."
+          onRetry={() => campaignsQuery.refetch()}
+        />
+      )}
       {/* Toolbar */}
       <div className="flex items-center gap-3 mb-5 flex-wrap">
         <div className="flex items-center gap-2 py-[9px] px-[14px] bg-white border border-[#E8E7E3] rounded-[10px] flex-1 max-w-[280px]">

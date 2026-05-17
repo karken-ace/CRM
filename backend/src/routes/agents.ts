@@ -113,7 +113,7 @@ router.post('/', authenticate, requireRoles('USER', 'ADMIN'), [
 
     await agent.save();
 
-    const agentObj = agent.toObject();
+    const agentObj: any = agent.toObject();
     agentObj.bootstrap = {
       token: plain,
       docker_run: `docker run -d --name sm-agent --restart unless-stopped -e AGENT_ID=${agent.id} -e AGENT_TOKEN=${plain} ghcr.io/seven-media/sm-agent:latest`,
@@ -138,7 +138,7 @@ router.put('/:agent_id', authenticate, requireRoles('ADMIN'), async (req: AuthRe
 
     if (req.body.name) agent.name = req.body.name;
     if (req.body.allowed_ip !== undefined) agent.allowed_ip = req.body.allowed_ip;
-    if (req.body.bootstrap) agent.bootstrap = req.body.bootstrap;
+    if (req.body.bootstrap) (agent as any).bootstrap = req.body.bootstrap;
 
     await agent.save();
 

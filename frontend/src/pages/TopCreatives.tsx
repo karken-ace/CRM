@@ -9,6 +9,8 @@ import AdPreviewModal from '../components/AdPreviewModal';
 import { showToast } from '../components/Toast';
 import { useCreativeThumbnails, isVideoCreative } from '../hooks/useCreativeThumbnails';
 import { Skeleton, CreativeCardSkeleton, repeat } from '../components/Skeleton';
+import { useCampaigns, queryKeys } from '../hooks/queries';
+import { useQueryClient } from '@tanstack/react-query';
 
 /* ─── Helpers ────────────────────────────────────────────────────────────── */
 
@@ -76,10 +78,16 @@ const sortOptions = [
 const TopCreatives: React.FC = () => {
   const { selectedAgent } = useAgent();
   const { datePreset } = useDateRange();
+  const queryClient = useQueryClient();
 
-  const [allCreatives, setAllCreatives] = useState<CreativeData[]>([]);
-  const [rawCampaigns, setRawCampaigns] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Shared cache — same hook as Action Center / Campaigns / AdSets / Ads.
+  // Navigating between those pages and Top Creatives triggers no new fetch
+  // within the staleTime window.
+  const campaignsQuery = useCampaigns(selectedAgent?.id, datePreset);
+  const rawCampaigns = (campaignsQuery.data || []) as any[];
+  const loading = campaignsQuery.isLoading;
+  const currency = (campaignsQuery.data as any)?.__currency || null;
+
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState('all');
   const [sortField, setSortField] = useState('roas');
@@ -89,32 +97,25 @@ const TopCreatives: React.FC = () => {
   const [cloneCreative, setCloneCreative] = useState<CreativeData | null>(null);
   const [clonePanelOpen, setClonePanelOpen] = useState(false);
   const [previewAd, setPreviewAd] = useState<{ id: string; name: string } | null>(null);
-  // Ad-account billing currency from Meta — drives every money render on this page.
-  const [currency, setCurrency] = useState<string | null>(null);
+
+  // Video URL state — populated by the useQueries below once mergedCreatives
+  // is computed. Defined here so we can reference it in the handler.
+  // (Initialised empty; useQueries is set up after format detection runs.)
 
   // Fetch thumbnails separately (hierarchical API doesn't include them).
-  // No iframe auto-embed — Meta's preview iframe loads a large bundle per ad
-  // and logs noisy internal errors (useCometRouterIsPermalink, video segment
-  // 404s, PiP policy). The static thumbnail is clean; users can click Preview
-  // on any card to open a single iframe on demand via AdPreviewModal.
+  // The hook returns is_video / object_type / video_id signals used to flip
+  // `format: 'Video'` on creatives whose ad name doesn't hint at the format.
   const thumbnails = useCreativeThumbnails(selectedAgent?.id, rawCampaigns);
 
-  // Fetch and process data
-  useEffect(() => {
-    if (!selectedAgent) { setLoading(false); return; }
-    const fetch = async () => {
-      setLoading(true);
-      try {
-        const res = await apiService.getHierarchicalCampaigns(selectedAgent.id, datePreset);
-        const raw = res.data;
-        const campaigns = raw?.data?.campaigns || raw?.campaigns || [];
-        setRawCampaigns(campaigns);
-        setCurrency(raw?.data?.currency || raw?.currency || null);
+  // Compute creative list from cached campaigns. Pure derivation — re-runs
+  // automatically when the shared cache updates (e.g. after a mutation
+  // patches the cache or after a refetch).
+  const allCreatives: CreativeData[] = useMemo(() => {
+    if (!rawCampaigns || rawCampaigns.length === 0) return [];
+    const ads: CreativeData[] = [];
+    const purchaseTypes = ['purchase', 'omni_purchase', 'offsite_conversion.fb_pixel_purchase'];
 
-        const ads: CreativeData[] = [];
-        const purchaseTypes = ['purchase', 'omni_purchase', 'offsite_conversion.fb_pixel_purchase'];
-
-        for (const campaign of campaigns) {
+        for (const campaign of rawCampaigns) {
           for (const adSet of (campaign.ad_sets || [])) {
             // Use ad set metrics as the base — Meta returns metrics at ad_set level, not per-ad
             const adSetMetrics = adSet.performance_metrics || {};
@@ -200,19 +201,12 @@ const TopCreatives: React.FC = () => {
           }
         }
 
-        // Sort by ROAS desc and assign ranks
-        ads.sort((a, b) => b.roas - a.roas || b.spend - a.spend);
-        ads.forEach((ad, i) => { ad.rank = i + 1; });
+    // Sort by ROAS desc and assign ranks
+    ads.sort((a, b) => b.roas - a.roas || b.spend - a.spend);
+    ads.forEach((ad, i) => { ad.rank = i + 1; });
 
-        setAllCreatives(ads);
-      } catch {
-        showToast('Failed to fetch creatives', 'error');
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetch();
-  }, [selectedAgent, datePreset]);
+    return ads;
+  }, [rawCampaigns]);
 
   // Merge thumbnail + video detection from the separate creative API call.
   // Video detection uses the server-computed is_video signal which checks
@@ -282,8 +276,26 @@ const TopCreatives: React.FC = () => {
     setClonePanelOpen(true);
   };
 
+  // Patch the shared campaigns cache when an ad mutates. The page's
+  // `allCreatives` is derived from the cache via useMemo, so this single
+  // write is enough — every other page reading `useCampaigns` also gets
+  // the new effective_status without a refetch.
   const setCreativeField = (adId: string, patch: Partial<CreativeData>) => {
-    setAllCreatives(prev => prev.map(c => (c.id === adId ? { ...c, ...patch } : c)));
+    if (!selectedAgent?.id) return;
+    queryClient.setQueryData(queryKeys.campaigns(selectedAgent.id, datePreset), (prev: any) => {
+      const arr = Array.isArray(prev) ? prev : [];
+      return arr.map((c: any) => ({
+        ...c,
+        ad_sets: (c.ad_sets || []).map((as: any) => ({
+          ...as,
+          ads: (as.ads || []).map((ad: any) => ad.id === adId ? {
+            ...ad,
+            effective_status: patch.effectiveStatus ?? ad.effective_status,
+            status: patch.effectiveStatus ?? ad.status,
+          } : ad),
+        })),
+      }));
+    });
   };
 
   // Optimistic ad-level pause/resume. Flips the card's effectiveStatus
@@ -456,7 +468,12 @@ const TopCreatives: React.FC = () => {
         <div className={`grid gap-4 ${viewMode === 'grid' ? 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4' : 'grid-cols-1 md:grid-cols-2'}`}>
           {filteredCreatives.map((creative, idx) => (
             <div key={creative.id} style={{ animationDelay: `${idx * 0.05}s` }}>
-              <CreativeCard creative={creative} onAnalyze={handleAnalyze} onAction={handleAction} currency={currency} />
+              <CreativeCard
+                creative={creative}
+                onAnalyze={handleAnalyze}
+                onAction={handleAction}
+                currency={currency}
+              />
             </div>
           ))}
         </div>

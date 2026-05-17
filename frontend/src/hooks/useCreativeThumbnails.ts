@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { apiService } from '../services/api';
 
 export interface CreativeInfo {
@@ -27,37 +27,42 @@ export function useCreativeThumbnails(
 ): Record<string, CreativeInfo> {
   const [creatives, setCreatives] = useState<Record<string, CreativeInfo>>({});
 
-  useEffect(() => {
-    if (!agentId || campaigns.length === 0) return;
-
-    // Extract all unique creative IDs from campaigns → ad_sets → ads
-    const creativeIds = new Set<string>();
-    for (const campaign of campaigns) {
+  // Derive a stable joined-key from the actual set of creative IDs the
+  // caller is asking about. Previously the effect depended on the campaigns
+  // array reference — TanStack Query returns a fresh array on every cache
+  // patch (e.g. after a status toggle), which triggered an unnecessary
+  // thumbnail refetch even though the underlying creative set hadn't
+  // changed. Joining on a sorted ID string makes the dependency value-
+  // based: the effect only fires when the actual creative set changes.
+  const creativeIdsKey = useMemo(() => {
+    const ids = new Set<string>();
+    for (const campaign of campaigns || []) {
       for (const adSet of (campaign.ad_sets || [])) {
         for (const ad of (adSet.ads || [])) {
           const cid = ad.creative?.id;
-          if (cid) creativeIds.add(cid);
+          if (cid) ids.add(cid);
         }
       }
     }
+    return [...ids].sort().join(',');
+  }, [campaigns]);
 
-    if (creativeIds.size === 0) return;
-
-    console.log(`[useCreativeThumbnails] Fetching ${creativeIds.size} creative thumbnails...`);
-
-    apiService.getCreativeThumbnails(agentId, [...creativeIds])
+  useEffect(() => {
+    if (!agentId || !creativeIdsKey) return;
+    const ids = creativeIdsKey.split(',').filter(Boolean);
+    if (ids.length === 0) return;
+    let cancelled = false;
+    apiService.getCreativeThumbnails(agentId, ids)
       .then(res => {
-        const data: Record<string, CreativeInfo> = res.data?.thumbnails || {};
-        const count = Object.keys(data).length;
-        const withUrls = Object.values(data).filter(d => d.thumbnail_url).length;
-        const videoCount = Object.values(data).filter(d => isVideoCreative(d)).length;
-        console.log(`[useCreativeThumbnails] Got ${count} creatives (${withUrls} with thumbnails, ${videoCount} videos)`);
-        setCreatives(data);
+        if (cancelled) return;
+        setCreatives(res.data?.thumbnails || {});
       })
       .catch(err => {
-        console.error('[useCreativeThumbnails] Failed to fetch thumbnails:', err?.response?.data || err.message);
+        if (cancelled) return;
+        console.error('[useCreativeThumbnails] Failed:', err?.response?.data || err.message);
       });
-  }, [agentId, campaigns]);
+    return () => { cancelled = true; };
+  }, [agentId, creativeIdsKey]);
 
   return creatives;
 }

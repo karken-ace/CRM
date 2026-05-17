@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useUsers } from '../hooks/queries';
 import { User } from '../types';
 import { apiService } from '../services/api';
 
@@ -34,9 +36,15 @@ const TrashIcon = () => (
 /* ─── Component ──────────────────────────────────────────────────────────── */
 
 const Users: React.FC = () => {
-  const [users, setUsers]           = useState<User[]>([]);
-  const [loading, setLoading]       = useState(true);
-  const [error, setError]           = useState('');
+  const queryClient = useQueryClient();
+  const usersQuery = useUsers();
+  const users = (usersQuery.data || []) as User[];
+  const loading = usersQuery.isLoading;
+  const queryError = usersQuery.error ? ((usersQuery.error as any)?.response?.data?.detail || 'Failed to fetch users') : '';
+  const [localError, setLocalError] = useState('');
+  const error = localError || queryError;
+  const setError = (msg: string) => setLocalError(msg);
+
   const [modalOpen, setModalOpen]   = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [formData, setFormData]     = useState({
@@ -47,18 +55,9 @@ const Users: React.FC = () => {
     is_active: true,
   });
 
-  const fetchUsers = useCallback(async () => {
-    try {
-      const res = await apiService.getUsers();
-      setUsers(Array.isArray(res.data) ? res.data : []);
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed to fetch users');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => { fetchUsers(); }, [fetchUsers]);
+  // Backwards-compat shim so existing callsites that called fetchUsers() now
+  // invalidate the shared cache — every component reading useUsers() refetches.
+  const fetchUsers = () => queryClient.invalidateQueries({ queryKey: ['users'] });
 
   const openCreate = () => {
     setEditingUser(null);

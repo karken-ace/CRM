@@ -30,7 +30,6 @@ interface CreativeCardProps {
   creative: CreativeData;
   onAnalyze: (creative: CreativeData) => void;
   onAction?: (action: string, creative: CreativeData) => void;
-  previewSrc?: string;
   /** Ad-account billing currency (ISO 4217). Falls back to USD if missing. */
   currency?: string | null;
 }
@@ -45,7 +44,7 @@ const badgeConfig: Record<string, { cls: string; label: string }> = {
 
 const rankEmoji = ['🥇', '🥈', '🥉'];
 
-const CreativeCard: React.FC<CreativeCardProps> = ({ creative, onAnalyze, onAction, previewSrc, currency }) => {
+const CreativeCard: React.FC<CreativeCardProps> = ({ creative, onAnalyze, onAction, currency }) => {
   const c = creative;
   const badge = badgeConfig[c.status] || badgeConfig.active;
   const isTop = c.status === 'top';
@@ -62,17 +61,16 @@ const CreativeCard: React.FC<CreativeCardProps> = ({ creative, onAnalyze, onActi
       } hover:shadow-[0_12px_36px_rgba(0,0,0,0.25)]`}
       style={{ background: '#1A1C2E' }}
     >
-      {/* Thumbnail or interactive preview iframe */}
-      <div className="relative w-full overflow-hidden bg-[#0f0f1a]" style={{ aspectRatio: '3/2' }}>
-        {previewSrc ? (
-          <iframe
-            src={previewSrc}
-            title={c.name}
-            className="w-full h-full border-0 relative z-[1]"
-            allow="autoplay; encrypted-media"
-            loading="lazy"
-          />
-        ) : c.thumbnailUrl ? (
+      {/* Static thumbnail for all formats — no auto-playing video. Video
+          creatives are still flagged by the "▶ Video" counter badge below
+          so users can tell videos from images at a glance, but the thumb
+          itself stays as an image. Click on the thumb opens the analysis
+          panel (which can show video playback on demand). */}
+      <div
+        className="relative w-full overflow-hidden bg-[#0f0f1a]"
+        style={{ aspectRatio: '3/2' }}
+      >
+        {c.thumbnailUrl ? (
           <img
             src={c.thumbnailUrl}
             alt={c.name}
@@ -105,12 +103,10 @@ const CreativeCard: React.FC<CreativeCardProps> = ({ creative, onAnalyze, onActi
           </div>
         )}
 
-        {/* Hover overlay — when iframe, only bottom strip; otherwise full overlay */}
+        {/* Hover overlay — full-card gradient, reveals the analyze button. */}
         <div
-          className={`absolute z-10 flex flex-col justify-end p-3 gap-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200 ${
-            previewSrc ? 'left-0 right-0 bottom-0' : 'inset-0'
-          }`}
-          style={{ background: previewSrc ? 'linear-gradient(to top, rgba(10,10,20,0.95) 0%, rgba(10,10,20,0.6) 100%)' : 'linear-gradient(to top, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.3) 55%, transparent 100%)' }}
+          className="absolute inset-0 z-10 flex flex-col justify-end p-3 gap-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200"
+          style={{ background: 'linear-gradient(to top, rgba(10,10,20,0.92) 0%, rgba(10,10,20,0.3) 55%, transparent 100%)' }}
         >
           <button
             onClick={(e) => { e.stopPropagation(); onAnalyze(c); }}

@@ -174,7 +174,7 @@ const OptimizationInsightsDashboard: React.FC<OptimizationInsightsProps> = ({
         conditions: [
           {
             field: 'name',
-            operator: 'equals',
+            operator: 'equals' as const,
             value: pendingAction.recommendation.related_entity_name,
           },
         ],
