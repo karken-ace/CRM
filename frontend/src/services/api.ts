@@ -343,6 +343,12 @@ class ApiService {
     });
   }
 
+  /** Free-form AI chat for the simple dashboard's right panel.
+   *  Returns a short grounded answer based on the provided context. */
+  async aiChat(question: string, context?: any): Promise<{ data: { answer: string } }> {
+    return this.api.post('/api/ai-chat/ask', { question, context });
+  }
+
   async cloneWinner(
     agentId: string,
     adId: string,
@@ -377,14 +383,33 @@ class ApiService {
 
   async executeRecommendationAction(
     agentId: string,
-    actionType: 'pause' | 'activate' | 'budget',
+    actionType:
+      | 'pause'
+      | 'activate'
+      | 'archive'
+      | 'budget'
+      | 'duplicate'
+      | 'set_frequency_cap'
+      | 'set_bid_strategy',
     entityId: string,
-    actionParams?: { daily_budget?: number; lifetime_budget?: number }
+    actionParams?: {
+      daily_budget?: number;
+      lifetime_budget?: number;
+      max_frequency?: number;
+      interval_days?: number;
+      event?: 'IMPRESSIONS' | 'REACH';
+      bid_strategy?: 'LOWEST_COST_WITHOUT_CAP' | 'LOWEST_COST_WITH_BID_CAP' | 'COST_CAP' | 'LOWEST_COST_WITH_MIN_ROAS';
+      bid_amount?: number;
+      status_option?: 'PAUSED' | 'ACTIVE';
+      rename_suffix?: string;
+    },
+    entityType?: 'ad' | 'adset'
   ): Promise<{ data: any }> {
     return this.api.post('/api/optimization-insights/execute-action', {
       agent_id: agentId,
       action_type: actionType,
       entity_id: entityId,
+      entity_type: entityType,
       action_params: actionParams,
     });
   }

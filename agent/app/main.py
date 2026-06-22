@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 import httpx
 import requests
+import urllib.parse
 from fastapi import FastAPI
 from pydantic import BaseModel
 
@@ -448,11 +449,60 @@ def get_meta_campaigns():
         return {"status": "error", "message": f"Failed to get campaigns: {str(e)}"}
 
 @app.get("/meta/insights")
-def get_meta_insights():
-    """Get Meta insights/metrics"""
+def get_meta_insights(
+    date_preset: Optional[str] = None,
+    since: Optional[str] = None,
+    until: Optional[str] = None,
+    level: Optional[str] = None,
+):
+    """Get Meta insights/metrics.
+
+    All query params are optional. When none are supplied, behavior is
+    identical to the original (account-level summary for ``date_preset=today``),
+    returning ``{"status": "success", "data": {<metrics>}}``.
+
+    When ``level`` is supplied as ``campaign|adset|ad``, Meta returns one row
+    per object and we return ``data`` as a list instead of a single dict.
+
+    Providing ``since`` and ``until`` (YYYY-MM-DD) overrides ``date_preset``.
+    """
     try:
-        insights = meta_client.get_insights()
-        return {"status": "success", "data": insights}
+        # Backward-compatible path: no params → exact original behavior.
+        if not date_preset and not since and not until and not level:
+            insights = meta_client.get_insights()
+            return {"status": "success", "data": insights}
+
+        base_fields = "spend,impressions,clicks,ctr,cpc,cpm,reach,frequency"
+        level_id_fields = {
+            "campaign": ",campaign_id,campaign_name",
+            "adset": ",adset_id,adset_name,campaign_id,campaign_name",
+            "ad": ",ad_id,ad_name,adset_id,campaign_id",
+        }
+        lvl = level.lower() if level else None
+        if lvl is not None and lvl not in {"account", "campaign", "adset", "ad"}:
+            return {"status": "error", "message": "level must be one of: account, campaign, adset, ad"}
+
+        params: Dict[str, str] = {
+            "fields": base_fields + level_id_fields.get(lvl or "", ""),
+        }
+        if since and until:
+            params["time_range"] = json.dumps({"since": since, "until": until})
+        else:
+            params["date_preset"] = date_preset or "today"
+        if lvl:
+            params["level"] = lvl
+
+        endpoint = f"act_{meta_client.ad_account_id}/insights"
+        query = "&".join(f"{k}={urllib.parse.quote_plus(str(v))}" for k, v in params.items())
+        response = meta_client._make_request(f"{endpoint}?{query}")
+        data = response.get("data", [])
+
+        # For backward compatibility when level is omitted or 'account' (single
+        # aggregated row), unwrap to a dict matching the original response
+        # shape. Anything else returns the full row list.
+        if not lvl or lvl == "account":
+            return {"status": "success", "data": (data[0] if data else {})}
+        return {"status": "success", "data": data, "count": len(data)}
     except Exception as e:
         return {"status": "error", "message": f"Failed to get insights: {str(e)}"}
 
@@ -781,9 +831,46 @@ def get_ad_video_url(ad_id: str):
 
     Returns {status, video_url} on success. video_url is a time-limited
     fbcdn signed URL; the caller should use it immediately and not persist.
+
+    Performance: pre-checks the creative's ``object_type``/``video_id``
+    via the cached thumbnails path so non-video creatives (PHOTO/STATUS
+    cross-posts with no extractable MP4) fail in ~300ms instead of
+    burning ~30s on a four-format iframe scrape that can't succeed.
     """
     try:
-        url = _extract_mp4_url_from_preview(ad_id)
+        # Fast-fail when the creative has no recoverable video. Without an
+        # ``expected_video_id`` the iframe scrape can't safely identify the
+        # right video (per CLAUDE.md, Meta returns different videos per
+        # placement and may swap in synthetic ones), so when the precheck
+        # finds no video_id we bail rather than burn ~30s on four iframe
+        # fetches that can't succeed. If the precheck itself errors out,
+        # we fall through to the original extraction so we don't regress
+        # edge cases where the creative metadata is reachable through the
+        # iframe but not via the creative endpoint.
+        expected_video_id: Optional[str] = None
+        precheck_ran = False
+        precheck_object_type: Optional[str] = None
+        try:
+            ad_meta = meta_client._make_request(f"{ad_id}?fields=creative{{id}}")
+            creative_id = (ad_meta.get("creative") or {}).get("id")
+            if creative_id:
+                thumbs = meta_client.get_creative_thumbnails([creative_id])
+                info = thumbs.get(creative_id) or {}
+                precheck_ran = True
+                precheck_object_type = info.get("object_type")
+                expected_video_id = info.get("video_id")
+        except Exception as precheck_err:
+            logger.debug(f"video-url precheck failed for ad {ad_id}: {precheck_err}")
+
+        if precheck_ran and not expected_video_id:
+            return {
+                "status": "error",
+                "message": "No video URL extractable for this ad",
+                "reason": "no_video_id",
+                "object_type": precheck_object_type,
+            }
+
+        url = _extract_mp4_url_from_preview(ad_id, expected_video_id=expected_video_id)
         if not url:
             return {"status": "error", "message": "No video URL extractable for this ad"}
         return {"status": "success", "video_url": url}
@@ -1437,27 +1524,7 @@ def update_adset_status(adset_id: str, status_data: AdSetStatusUpdate):
         }
         
     except Exception as e:
-        error_message = str(e)
-        error_details = str(e)
-        
-        # Extract more details from requests HTTPError
-        if isinstance(e, requests.exceptions.HTTPError) and hasattr(e, 'response'):
-            try:
-                error_response = e.response.json()
-                if 'error' in error_response:
-                    error_info = error_response['error']
-                    error_message = error_info.get('message', error_message)
-                    error_details = f"Meta API Error {error_info.get('code', '')}: {error_info.get('message', '')}"
-                    if 'error_subcode' in error_info:
-                        error_details += f" (Subcode: {error_info['error_subcode']})"
-            except:
-                error_details = e.response.text if hasattr(e.response, 'text') else error_details
-        
-        return {
-            "status": "error",
-            "message": f"Failed to update ad set {adset_id} status: {error_message}",
-            "error_details": error_details
-        }
+        return _format_mutation_error(e, f"update ad set {adset_id} status")
 
 
 class AdStatusUpdate(BaseModel):
@@ -1484,22 +1551,7 @@ def update_ad_status_endpoint(ad_id: str, status_data: AdStatusUpdate):
             "data": result,
         }
     except Exception as e:
-        error_message = str(e)
-        error_details = str(e)
-        if isinstance(e, requests.exceptions.HTTPError) and hasattr(e, 'response'):
-            try:
-                err = e.response.json().get('error', {})
-                error_message = err.get('message', error_message)
-                error_details = f"Meta API Error {err.get('code', '')}: {err.get('message', '')}"
-                if 'error_subcode' in err:
-                    error_details += f" (Subcode: {err['error_subcode']})"
-            except Exception:
-                error_details = getattr(e.response, 'text', error_details)
-        return {
-            "status": "error",
-            "message": f"Failed to update ad {ad_id} status: {error_message}",
-            "error_details": error_details,
-        }
+        return _format_mutation_error(e, f"update ad {ad_id} status")
 
 
 @app.put("/meta/adsets/{adset_id}/budget")
@@ -1526,27 +1578,136 @@ def update_adset_budget(adset_id: str, budget_data: AdSetBudgetUpdate):
         }
 
     except Exception as e:
-        error_message = str(e)
-        error_details = str(e)
+        return _format_mutation_error(e, f"update ad set {adset_id} budget")
 
-        # Extract more details from requests HTTPError
-        if isinstance(e, requests.exceptions.HTTPError) and hasattr(e, 'response'):
-            try:
-                error_response = e.response.json()
-                if 'error' in error_response:
-                    error_info = error_response['error']
-                    error_message = error_info.get('message', error_message)
-                    error_details = f"Meta API Error {error_info.get('code', '')}: {error_info.get('message', '')}"
-                    if 'error_subcode' in error_info:
-                        error_details += f" (Subcode: {error_info['error_subcode']})"
-            except:
-                error_details = e.response.text if hasattr(e.response, 'text') else error_details
+@app.post("/meta/adsets/{adset_id}/duplicate")
+def duplicate_adset_endpoint(adset_id: str, body: Dict[str, Any] = None):
+    """Duplicate an ad set via Meta's /copies endpoint.
 
+    Body (optional):
+      - status_option: "PAUSED" (default) | "ACTIVE" | "INHERITED_FROM_SOURCE"
+      - deep_copy: bool (default False — Meta caps sync deep copies at <3 sub-objects)
+      - rename_suffix: appended to the new ad set's name
+    """
+    body = body or {}
+    try:
+        status_option = body.get("status_option", "PAUSED")
+        deep_copy = bool(body.get("deep_copy", False))
+        rename_options = None
+        if body.get("rename_suffix"):
+            rename_options = {"rename_strategy": "DEEP_RENAME", "rename_suffix": body["rename_suffix"]}
+        result = meta_client.duplicate_ad_set(
+            adset_id,
+            status_option=status_option,
+            deep_copy=deep_copy,
+            rename_options=rename_options,
+        )
         return {
-            "status": "error",
-            "message": f"Failed to update ad set {adset_id} budget: {error_message}",
-            "error_details": error_details
+            "status": "success",
+            "message": f"Ad set {adset_id} duplicated. Review and activate in Ads Manager.",
+            "adset_id": adset_id,
+            "deep_copy": deep_copy,
+            "data": result,
         }
+    except Exception as e:
+        return _format_mutation_error(e, f"duplicate ad set {adset_id}")
+
+
+@app.put("/meta/adsets/{adset_id}/frequency-cap")
+def update_adset_frequency_cap(adset_id: str, body: Dict[str, Any]):
+    """Set a frequency cap on an ad set.
+
+    Body:
+      - max_frequency: int (required) — max impressions per interval
+      - interval_days: int (default 7)
+      - event: "IMPRESSIONS" (default) or "REACH"
+    """
+    try:
+        max_frequency = body.get("max_frequency")
+        if not max_frequency or int(max_frequency) < 1:
+            return {"status": "error", "message": "max_frequency must be >= 1"}
+        interval_days = int(body.get("interval_days", 7))
+        event = body.get("event", "IMPRESSIONS")
+        result = meta_client.update_ad_set_frequency_cap(adset_id, int(max_frequency), interval_days, event)
+        return {
+            "status": "success",
+            "message": f"Ad set {adset_id} frequency cap set to {max_frequency}/{interval_days}d",
+            "adset_id": adset_id,
+            "data": result,
+        }
+    except Exception as e:
+        return _format_mutation_error(e, f"set frequency cap on ad set {adset_id}")
+
+
+@app.put("/meta/adsets/{adset_id}/bid-strategy")
+def update_adset_bid_strategy(adset_id: str, body: Dict[str, Any]):
+    """Change an ad set's bid strategy.
+
+    Body:
+      - bid_strategy: "LOWEST_COST_WITHOUT_CAP" | "LOWEST_COST_WITH_BID_CAP" | "COST_CAP" | "LOWEST_COST_WITH_MIN_ROAS"
+      - bid_amount: int (cents for cost/bid caps; thousandths for ROAS multiplier)
+    """
+    try:
+        bid_strategy = body.get("bid_strategy")
+        bid_amount = body.get("bid_amount")
+        if not bid_strategy:
+            return {"status": "error", "message": "bid_strategy is required"}
+        result = meta_client.update_ad_set_bid_strategy(adset_id, bid_strategy, int(bid_amount) if bid_amount else None)
+        return {
+            "status": "success",
+            "message": f"Ad set {adset_id} bid strategy set to {bid_strategy}",
+            "adset_id": adset_id,
+            "data": result,
+        }
+    except Exception as e:
+        return _format_mutation_error(e, f"set bid strategy on ad set {adset_id}")
+
+
+def _format_mutation_error(exc: Exception, what: str) -> Dict[str, Any]:
+    """Shared error-shape for mutation endpoints so the backend sees a
+    consistent {status, message, error_details} payload.
+
+    When Meta returns ``error_user_title`` / ``error_user_msg`` (the
+    human-actionable message + remediation URL, e.g. ToS click-throughs),
+    those are surfaced as separate keys so the frontend can render the
+    real fix instead of a generic 'Permissions error'.
+    """
+    error_message = str(exc)
+    error_details = error_message
+    error_user_title = None
+    error_user_msg = None
+    error_code = None
+    error_subcode = None
+    if isinstance(exc, requests.exceptions.HTTPError) and hasattr(exc, "response"):
+        try:
+            error_response = exc.response.json()
+            if "error" in error_response:
+                info = error_response["error"]
+                error_message = info.get("message", error_message)
+                error_code = info.get("code")
+                error_subcode = info.get("error_subcode")
+                error_user_title = info.get("error_user_title")
+                error_user_msg = info.get("error_user_msg")
+                error_details = f"Meta API Error {error_code if error_code is not None else ''}: {info.get('message', '')}"
+                if error_subcode is not None:
+                    error_details += f" (Subcode: {error_subcode})"
+        except Exception:
+            error_details = exc.response.text if hasattr(exc.response, "text") else error_details
+    result: Dict[str, Any] = {
+        "status": "error",
+        "message": f"Failed to {what}: {error_message}",
+        "error_details": error_details,
+    }
+    if error_code is not None:
+        result["error_code"] = error_code
+    if error_subcode is not None:
+        result["error_subcode"] = error_subcode
+    if error_user_title:
+        result["error_user_title"] = error_user_title
+    if error_user_msg:
+        result["error_user_msg"] = error_user_msg
+    return result
+
 
 @app.post("/meta/campaigns")
 def create_meta_campaign(campaign_data: Dict[str, Any]):

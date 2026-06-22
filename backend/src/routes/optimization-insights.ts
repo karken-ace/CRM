@@ -365,7 +365,7 @@ router.post('/config', authenticate, requireRoles('USER', 'ADMIN'), async (req: 
  */
 router.post('/execute-action', authenticate, requireRoles('USER', 'ADMIN'), async (req: AuthRequest, res: Response) => {
   try {
-    const { agent_id, action_type, entity_id, action_params } = req.body;
+    const { agent_id, action_type, entity_id, entity_type, action_params } = req.body;
 
     if (!agent_id || !action_type || !entity_id) {
       return res.status(400).json({ detail: 'agent_id, action_type, and entity_id are required' });
@@ -381,43 +381,108 @@ router.post('/execute-action', authenticate, requireRoles('USER', 'ADMIN'), asyn
       return res.status(403).json({ detail: 'Access denied' });
     }
 
+    // entity_type defaults to 'adset' for backward-compatibility with the
+    // existing action center. Budget changes only apply at the ad-set level
+    // on Meta — individual ads inherit from the parent set.
+    const entityType: 'ad' | 'adset' = entity_type === 'ad' ? 'ad' : 'adset';
+    const statusPath = entityType === 'ad' ? `ads/${entity_id}/status` : `adsets/${entity_id}/status`;
+
     let result;
 
     switch (action_type) {
-      case 'pause':
-        // Pause the ad set
-        const pauseUrl = `${config.agent.baseUrl}/meta/adsets/${entity_id}/status`;
-        const pauseResponse = await axios.put(pauseUrl, { status: 'PAUSED' }, { timeout: 15000 });
-        result = pauseResponse.data;
+      case 'pause': {
+        const url = `${config.agent.baseUrl}/meta/${statusPath}`;
+        const response = await axios.put(url, { status: 'PAUSED' }, { timeout: 15000 });
+        result = response.data;
         break;
+      }
 
-      case 'activate':
-        // Activate the ad set
-        const activateUrl = `${config.agent.baseUrl}/meta/adsets/${entity_id}/status`;
-        const activateResponse = await axios.put(activateUrl, { status: 'ACTIVE' }, { timeout: 15000 });
-        result = activateResponse.data;
+      case 'activate': {
+        const url = `${config.agent.baseUrl}/meta/${statusPath}`;
+        const response = await axios.put(url, { status: 'ACTIVE' }, { timeout: 15000 });
+        result = response.data;
         break;
+      }
 
-      case 'budget':
-        // Update ad set budget
+      case 'budget': {
+        // Meta only allows budget edits at the ad-set level.
+        if (entityType === 'ad') {
+          return res.status(400).json({ detail: 'Budget changes must be applied at the ad-set level. Provide the parent ad_set_id as entity_id.' });
+        }
         if (!action_params || (!action_params.daily_budget && !action_params.lifetime_budget)) {
           return res.status(400).json({ detail: 'budget action requires daily_budget or lifetime_budget in action_params' });
         }
         const budgetUrl = `${config.agent.baseUrl}/meta/adsets/${entity_id}/budget`;
         const budgetPayload: any = {};
-        if (action_params.daily_budget) {
-          budgetPayload.daily_budget = action_params.daily_budget;
-        }
-        if (action_params.lifetime_budget) {
-          budgetPayload.lifetime_budget = action_params.lifetime_budget;
-        }
+        if (action_params.daily_budget) budgetPayload.daily_budget = action_params.daily_budget;
+        if (action_params.lifetime_budget) budgetPayload.lifetime_budget = action_params.lifetime_budget;
         const budgetResponse = await axios.put(budgetUrl, budgetPayload, { timeout: 15000 });
         result = budgetResponse.data;
         break;
+      }
+
+      case 'archive': {
+        // Permanent state — different from pause (Meta exposes a distinct
+        // ARCHIVED status). Archived entities can't be re-activated; user
+        // must duplicate to recover.
+        const url = `${config.agent.baseUrl}/meta/${statusPath}`;
+        const response = await axios.put(url, { status: 'ARCHIVED' }, { timeout: 15000 });
+        result = response.data;
+        break;
+      }
+
+      case 'duplicate': {
+        // Mirrors Meta Ads Manager's "Duplicate" button. New copy lands as
+        // PAUSED so the user can review before turning it on.
+        if (entityType !== 'adset') {
+          return res.status(400).json({ detail: 'Duplicate is currently only supported for ad sets.' });
+        }
+        const url = `${config.agent.baseUrl}/meta/adsets/${entity_id}/duplicate`;
+        const body: any = {
+          status_option: action_params?.status_option || 'PAUSED',
+          rename_suffix: action_params?.rename_suffix || ' (Copy)',
+        };
+        const response = await axios.post(url, body, { timeout: 20000 });
+        result = response.data;
+        break;
+      }
+
+      case 'set_frequency_cap': {
+        if (entityType !== 'adset') {
+          return res.status(400).json({ detail: 'Frequency caps live on ad sets.' });
+        }
+        if (!action_params?.max_frequency) {
+          return res.status(400).json({ detail: 'set_frequency_cap requires action_params.max_frequency' });
+        }
+        const url = `${config.agent.baseUrl}/meta/adsets/${entity_id}/frequency-cap`;
+        const body = {
+          max_frequency: action_params.max_frequency,
+          interval_days: action_params.interval_days || 7,
+          event: action_params.event || 'IMPRESSIONS',
+        };
+        const response = await axios.put(url, body, { timeout: 15000 });
+        result = response.data;
+        break;
+      }
+
+      case 'set_bid_strategy': {
+        if (entityType !== 'adset') {
+          return res.status(400).json({ detail: 'Bid strategy applies to ad sets.' });
+        }
+        if (!action_params?.bid_strategy) {
+          return res.status(400).json({ detail: 'set_bid_strategy requires action_params.bid_strategy' });
+        }
+        const url = `${config.agent.baseUrl}/meta/adsets/${entity_id}/bid-strategy`;
+        const body: any = { bid_strategy: action_params.bid_strategy };
+        if (action_params.bid_amount != null) body.bid_amount = action_params.bid_amount;
+        const response = await axios.put(url, body, { timeout: 15000 });
+        result = response.data;
+        break;
+      }
 
       default:
         return res.status(400).json({
-          detail: `Unknown action_type: ${action_type}. Supported: pause, activate, budget`
+          detail: `Unknown action_type: ${action_type}. Supported: pause, activate, archive, budget, duplicate, set_frequency_cap, set_bid_strategy`
         });
     }
 

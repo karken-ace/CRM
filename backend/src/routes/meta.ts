@@ -217,8 +217,18 @@ router.get('/campaigns/hierarchical', authenticate, requireRoles('USER', 'ADMIN'
       return res.status(404).json({ detail: 'Agent not found' });
     }
 
-    // Try Mongo first.
-    const mongoCampaigns = await Campaign.find({ agent_id }).lean();
+    // The scheduled agent sync only writes data for `last_30d`. For any
+    // other preset (today/yesterday/last_7d/this_month), the Mongo cache
+    // would silently return last_30d totals — making the dashboard's time
+    // pills look broken. Bypass the cache and go live for those presets.
+    // The agent's own meta_client has L1+L2 caches keyed by preset, so the
+    // first call costs ~5–10s and subsequent calls are sub-second.
+    const cachePresetMatches = datePreset === 'last_30d';
+
+    // Try Mongo first (only when the requested preset matches the synced one).
+    const mongoCampaigns = cachePresetMatches
+      ? await Campaign.find({ agent_id }).lean()
+      : [];
     if (mongoCampaigns.length > 0) {
       // Find the freshest sync timestamp across this agent's campaigns.
       const lastSync = mongoCampaigns.reduce((max: Date, c: any) =>
@@ -262,6 +272,51 @@ router.get('/campaigns/hierarchical', authenticate, requireRoles('USER', 'ADMIN'
     // Fallback: live agent call. Wraps the agent's hierarchical endpoint.
     const endpoint = date_preset ? `campaigns/hierarchical?date_preset=${datePreset}` : 'campaigns/hierarchical';
     const data = await getAgentMetaData(agent_id, endpoint);
+    const liveCampaigns = data?.data?.campaigns || data?.campaigns || [];
+
+    // Defensive fallback: when Meta rate-limits the account (subcode 80004)
+    // or the response is otherwise empty, the agent returns `campaigns: []`
+    // gracefully — but that empties out the dashboard. If we have *any*
+    // recent Mongo data, serve that instead and flag it as stale so the
+    // frontend can show a "Showing 30-day cache (Meta rate-limited)" hint.
+    if (liveCampaigns.length === 0) {
+      const fallbackCampaigns = await Campaign.find({ agent_id }).lean();
+      if (fallbackCampaigns.length > 0) {
+        const lastSync = fallbackCampaigns.reduce((max: Date, c: any) =>
+          c.last_synced_at && c.last_synced_at > max ? c.last_synced_at : max,
+          new Date(0)
+        );
+        const ageMs = Date.now() - lastSync.getTime();
+        const campaignIds = fallbackCampaigns.map((c: any) => c.id);
+        const [allAdSets, allAds] = await Promise.all([
+          AdSet.find({ agent_id, campaign_id: { $in: campaignIds } }).lean(),
+          Ad.find({ agent_id, campaign_id: { $in: campaignIds } }).lean(),
+        ]);
+        const adsByAdSet: Record<string, any[]> = {};
+        for (const ad of allAds) {
+          (adsByAdSet[(ad as any).ad_set_id] ||= []).push(ad);
+        }
+        const adSetsByCampaign: Record<string, any[]> = {};
+        for (const as of allAdSets) {
+          const id = (as as any).id;
+          const cid = (as as any).campaign_id;
+          (adSetsByCampaign[cid] ||= []).push({ ...as, ads: adsByAdSet[id] || [] });
+        }
+        const campaignsTree = fallbackCampaigns.map((c: any) => ({
+          ...c,
+          ad_sets: adSetsByCampaign[c.id] || [],
+        }));
+        return res.json({
+          status: 'success',
+          source: 'mongo-fallback',
+          last_synced_at: lastSync.toISOString(),
+          age_seconds: Math.round(ageMs / 1000),
+          stale_reason: 'Meta returned empty for this date range (likely rate-limited). Showing the most recent 30-day sync instead.',
+          requested_preset: datePreset,
+          data: { campaigns: campaignsTree },
+        });
+      }
+    }
     res.json({ ...data, source: 'live' });
   } catch (error: any) {
     if (error.message === 'Agent not found') {

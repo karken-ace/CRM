@@ -1123,6 +1123,142 @@ class MetaAPIClient:
             logger.error(f"API request failed: {e}")
             raise
 
+    def duplicate_ad_set(self, ad_set_id: str, status_option: str = "PAUSED", deep_copy: bool = False, end_time: str = None, rename_options: Dict[str, Any] = None) -> Dict[str, Any]:
+        """Duplicate an ad set via Meta's /<adset_id>/copies endpoint.
+
+        Defaults: PAUSED + shallow (no ads copied) — Meta limits sync copies to
+        fewer than 3 sub-objects, so deep-copying an ad set with >2 ads fails
+        with subcode 1885194. Use deep_copy=True only for tiny ad sets.
+
+        Ref: https://developers.facebook.com/docs/marketing-api/reference/ad-set/copies/
+
+        Args:
+            ad_set_id: source ad set
+            status_option: "PAUSED" (default) | "ACTIVE" | "INHERITED_FROM_SOURCE"
+            deep_copy: True to copy the child ads (subject to Meta's <3 limit)
+            end_time: optional end_time for the copy
+            rename_options: {"rename_strategy":"DEEP_RENAME","rename_suffix":" - Copy"}
+
+        Returns:
+            Dict with copied_adset_ids and any copied ad ids.
+        """
+        if status_option not in {"PAUSED", "ACTIVE", "INHERITED_FROM_SOURCE"}:
+            raise ValueError(f"status_option must be PAUSED, ACTIVE, or INHERITED_FROM_SOURCE; got {status_option}")
+
+        url = f"{self.base_url}/{ad_set_id}/copies"
+        params = {"access_token": self.access_token}
+        if self.appsecret_proof:
+            params["appsecret_proof"] = self.appsecret_proof
+
+        data = {
+            "status_option": status_option,
+            "deep_copy": "true" if deep_copy else "false",
+        }
+        if end_time:
+            data["end_time"] = end_time
+        if rename_options:
+            data["rename_options"] = json.dumps(rename_options)
+
+        try:
+            response = requests.post(url, params=params, data=data, timeout=self.timeout)
+            response.raise_for_status()
+            return response.json()
+        except requests.exceptions.HTTPError as e:
+            self._raise_meta_error(e, f"duplicating ad set {ad_set_id}")
+        except requests.exceptions.RequestException as e:
+            logger.error(f"API request failed: {e}")
+            raise
+
+    def update_ad_set_frequency_cap(self, ad_set_id: str, max_frequency: int, interval_days: int = 7, event: str = "IMPRESSIONS") -> Dict[str, Any]:
+        """Apply a frequency cap to an ad set.
+
+        Note: Meta only honors frequency_control_specs on REACH-objective ad sets.
+        For non-REACH objectives, this method still POSTs the change but Meta may
+        silently ignore it. Returns Meta's raw response so the caller can detect.
+
+        Args:
+            ad_set_id: target ad set
+            max_frequency: e.g. 2 (max 2 events per interval)
+            interval_days: 1..90
+            event: "IMPRESSIONS" or "REACH" (default IMPRESSIONS)
+
+        Ref: https://developers.facebook.com/docs/marketing-api/reference/ad-campaign/#fields
+        """
+        url = f"{self.base_url}/{ad_set_id}"
+        spec = [{
+            "event": event,
+            "interval_days": int(interval_days),
+            "max_frequency": int(max_frequency),
+        }]
+        params = {"access_token": self.access_token}
+        if self.appsecret_proof:
+            params["appsecret_proof"] = self.appsecret_proof
+        data = {"frequency_control_specs": json.dumps(spec)}
+
+        try:
+            response = requests.post(url, params=params, data=data, timeout=self.timeout)
+            response.raise_for_status()
+            return response.json()
+        except requests.exceptions.HTTPError as e:
+            self._raise_meta_error(e, f"setting frequency cap on ad set {ad_set_id}")
+        except requests.exceptions.RequestException as e:
+            logger.error(f"API request failed: {e}")
+            raise
+
+    def update_ad_set_bid_strategy(self, ad_set_id: str, bid_strategy: str, bid_amount: int = None) -> Dict[str, Any]:
+        """Change an ad set's bid strategy. Common values:
+
+        - LOWEST_COST_WITHOUT_CAP (default; spend the budget, lowest cost)
+        - LOWEST_COST_WITH_BID_CAP (bid_amount = max bid in cents)
+        - COST_CAP (bid_amount = target cost per result in cents)
+        - LOWEST_COST_WITH_MIN_ROAS (bid_amount = min ROAS * 1000, e.g. 1.5x = 1500)
+
+        Ref: https://developers.facebook.com/docs/marketing-api/bidding/overview
+        """
+        allowed = {"LOWEST_COST_WITHOUT_CAP", "LOWEST_COST_WITH_BID_CAP", "COST_CAP", "LOWEST_COST_WITH_MIN_ROAS"}
+        if bid_strategy not in allowed:
+            raise ValueError(f"bid_strategy must be one of {allowed}")
+
+        url = f"{self.base_url}/{ad_set_id}"
+        params = {"access_token": self.access_token}
+        if self.appsecret_proof:
+            params["appsecret_proof"] = self.appsecret_proof
+        data = {"bid_strategy": bid_strategy}
+        # bid_amount is required for everything except LOWEST_COST_WITHOUT_CAP
+        if bid_amount is not None:
+            data["bid_amount"] = int(bid_amount)
+        elif bid_strategy != "LOWEST_COST_WITHOUT_CAP":
+            raise ValueError(f"bid_amount required for {bid_strategy}")
+
+        try:
+            response = requests.post(url, params=params, data=data, timeout=self.timeout)
+            response.raise_for_status()
+            return response.json()
+        except requests.exceptions.HTTPError as e:
+            self._raise_meta_error(e, f"setting bid strategy on ad set {ad_set_id}")
+        except requests.exceptions.RequestException as e:
+            logger.error(f"API request failed: {e}")
+            raise
+
+    def _raise_meta_error(self, exc: requests.exceptions.HTTPError, what: str) -> None:
+        """Shared HTTPError → Meta error message extractor used by the new mutation
+        methods. Mirrors the pattern in update_ad_set_budget."""
+        error_msg = f"Meta API error {what}: {exc}"
+        if hasattr(exc, "response") and exc.response is not None:
+            try:
+                error_data = exc.response.json()
+                if "error" in error_data:
+                    info = error_data["error"]
+                    error_msg = f"Meta API Error {info.get('code', '')}: {info.get('message', str(exc))}"
+                    sub = info.get("error_subcode")
+                    if sub:
+                        error_msg += f" (Subcode: {sub})"
+                    logger.error(f"{error_msg} - Full response: {error_data}")
+            except Exception:
+                error_msg = f"{error_msg} - Response: {exc.response.text}"
+        logger.error(error_msg)
+        raise Exception(error_msg)
+
     def create_automated_rule(
         self,
         name: str,

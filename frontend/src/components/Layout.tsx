@@ -5,6 +5,7 @@ import { useAgent } from '../contexts/AgentContext';
 import { useDateRange, DatePreset } from '../contexts/DateRangeContext';
 import { apiService } from '../services/api';
 import AIChatPanel from './AIChatPanel';
+import LayoutModeToggle from './LayoutModeToggle';
 import { useCampaignsSyncStatus } from '../hooks/queries';
 
 /* ─── Types ──────────────────────────────────────────────────────────────── */
@@ -384,8 +385,9 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
             ))}
           </div>
 
-          {/* Right: sync + user */}
+          {/* Right: sync + layout toggle + user */}
           <div className="flex items-center gap-3">
+            <LayoutModeToggle variant="light" />
             <div className="hidden sm:flex items-center gap-2 text-[12px] text-[#AEADA8]">
               {sync.lastSyncedAt ? (
                 <>Synced <b className="text-[#16A34A] font-semibold">{timeAgo(sync.lastSyncedAt)}</b>

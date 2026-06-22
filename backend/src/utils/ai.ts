@@ -52,6 +52,46 @@ async function callClaudeJSON<T = any>(
   }
 }
 
+/**
+ * Free-form Claude call — returns the raw text reply (not JSON). Used by the
+ * dashboard's AI chat panel so the user can ask arbitrary questions and get
+ * grounded answers, not just the keyword-matched templates the old panel
+ * shipped with.
+ */
+export async function callClaudeText(
+  systemPrompt: string,
+  userPrompt: string,
+  opts: { maxTokens?: number; temperature?: number; timeoutMs?: number } = {},
+): Promise<string> {
+  if (!config.anthropic.apiKey) {
+    throw new Error('Anthropic API key is not configured.');
+  }
+  const { maxTokens = 1024, temperature = 0.5, timeoutMs = 45000 } = opts;
+
+  const response = await axios.post(
+    'https://api.anthropic.com/v1/messages',
+    {
+      model: CLAUDE_MODEL,
+      max_tokens: maxTokens,
+      temperature,
+      system: systemPrompt,
+      messages: [{ role: 'user', content: userPrompt }],
+    },
+    {
+      headers: {
+        'x-api-key': config.anthropic.apiKey,
+        'anthropic-version': ANTHROPIC_VERSION,
+        'Content-Type': 'application/json',
+      },
+      timeout: timeoutMs,
+    },
+  );
+
+  const text: string = response.data?.content?.[0]?.text || '';
+  if (!text) throw new Error('Empty response from Claude');
+  return text.trim();
+}
+
 export interface RuleGenerationRequest {
   naturalLanguage: string;
   campaignData?: any;
