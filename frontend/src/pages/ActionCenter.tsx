@@ -1,10 +1,20 @@
 import React, { useState, useEffect } from 'react';
+import { useQueries } from '@tanstack/react-query';
 import { apiService } from '../services/api';
-import { MetaCampaign, Notification } from '../types';
+import { Notification } from '../types';
 import { useAgent } from '../contexts/AgentContext';
 import { useDateRange } from '../contexts/DateRangeContext';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { showToast } from '../components/Toast';
+import { useCreativeThumbnails } from '../hooks/useCreativeThumbnails';
+import { Skeleton, MetricCardSkeleton, StatusCardSkeleton, FunnelSkeleton, ActionCardSkeleton, CreativeCardSkeleton, repeat } from '../components/Skeleton';
+import {
+  useCampaigns,
+  useNotifications,
+  useDailyBreakdown,
+  useAgeGenderBreakdown,
+  usePixelQuality,
+} from '../hooks/queries';
 
 /* ─── Sparkline Component ────────────────────────────────────────────────── */
 
@@ -122,18 +132,93 @@ const ActionCenter: React.FC = () => {
   const { selectedAgent } = useAgent();
   const { datePreset } = useDateRange();
 
-  const [campaigns, setCampaigns] = useState<MetaCampaign[]>([]);
-  const [optimization, setOptimization] = useState<any>(null);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [dailyData, setDailyData] = useState<any[]>([]);
-  const [ageGenderData, setAgeGenderData] = useState<any[]>([]);
-  const [pixelData, setPixelData] = useState<any>(null);
-  const [selectedCampaignId, setSelectedCampaignId] = useState<string>('all');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  // ── Shared TanStack Query hooks ────────────────────────────────────────
+  // Same hooks used by every page; identical (agentId, datePreset) keys
+  // mean navigating to other pages doesn't re-fetch — they hit cache.
+  const campaignsQuery = useCampaigns(selectedAgent?.id, datePreset);
+  const campaigns = (campaignsQuery.data || []) as any[];
+  const loading = campaignsQuery.isLoading;
+  const error = campaignsQuery.error ? 'Failed to fetch data' : '';
+
+  const notificationsQuery = useNotifications(selectedAgent?.id);
+  const notifications: Notification[] = (notificationsQuery.data as any) || [];
+
+  // Pick the primary campaign for breakdowns: first one with spend, else first.
+  const campaignsWithData = campaigns.filter((c: any) =>
+    (c.ad_sets || []).some((as: any) => as.performance_metrics?.spend)
+  );
+  const primaryCampaign = campaignsWithData[0] || campaigns[0];
+
+  const dailyQuery = useDailyBreakdown(selectedAgent?.id, primaryCampaign?.id, datePreset);
+  const dailyData = (dailyQuery.data || []) as any[];
+
+  const ageGenderQuery = useAgeGenderBreakdown(selectedAgent?.id, primaryCampaign?.id, datePreset);
+  const ageGenderData = (ageGenderQuery.data || []) as any[];
+
+  const pixelQuery = usePixelQuality(selectedAgent?.id);
+  const pixelData = pixelQuery.data;
+
+  // Optimization: one query per campaign with spend, results merged client-side.
+  // useQueries lets us spawn N parallel queries with shared cache keys, so
+  // navigating away and back doesn't re-run them inside the staleTime window.
+  const optimizationQueries = useQueries({
+    queries: campaignsWithData.map((c: any) => ({
+      queryKey: ['optimization', selectedAgent?.id, c.id, 'all'],
+      enabled: !!selectedAgent?.id,
+      queryFn: async () => {
+        const res = await apiService.runOptimizationAnalysis(selectedAgent!.id, c.id, ['all'], false);
+        return res.data;
+      },
+    })),
+  });
+  const optimizationLoading = optimizationQueries.some(q => q.isLoading || q.isFetching);
+  const optimization = (() => {
+    const all: any[] = [];
+    let merged: any = {};
+    for (const q of optimizationQueries) {
+      const data = q.data as any;
+      if (!data) continue;
+      const recs = data?.recommendations || data?.results?.recommendations || [];
+      all.push(...recs);
+      if (data?.summary) {
+        merged = {
+          ...merged,
+          total_estimated_savings: (merged.total_estimated_savings || 0) + (data.summary.total_estimated_savings || 0),
+          total_estimated_revenue_increase: (merged.total_estimated_revenue_increase || 0) + (data.summary.total_estimated_revenue_increase || 0),
+          critical_issues: (merged.critical_issues || 0) + (data.summary.critical_issues || 0),
+          opportunities: (merged.opportunities || 0) + (data.summary.opportunities || 0),
+        };
+      }
+    }
+    return all.length > 0 ? { recommendations: all, summary: merged } : null;
+  })();
+
+  // ── Local UI state (kept across page refreshes) ────────────────────────
+  const [selectedCampaignId, setSelectedCampaignIdState] = useState<string>(() => {
+    try { return localStorage.getItem('aces_ac_campaign') || 'all'; } catch { return 'all'; }
+  });
+  const setSelectedCampaignId = (id: string) => {
+    setSelectedCampaignIdState(id);
+    try { localStorage.setItem('aces_ac_campaign', id); } catch {}
+  };
   const [expandedAction, setExpandedAction] = useState<string | null>(null);
-  const [confirmedActions, setConfirmedActions] = useState<Record<string, string>>({});
-  const [dismissedActions, setDismissedActions] = useState<Set<string>>(new Set());
+  const [confirmedActions, setConfirmedActions] = useState<Record<string, string>>(() => {
+    try { return JSON.parse(localStorage.getItem('aces_ac_confirmed') || '{}'); } catch { return {}; }
+  });
+  const [dismissedActions, setDismissedActions] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem('aces_ac_dismissed') || '[]')); } catch { return new Set(); }
+  });
+
+  // Fetch creative thumbnails separately
+  const thumbnails = useCreativeThumbnails(selectedAgent?.id, campaigns);
+
+  // Sync persisted state to localStorage
+  useEffect(() => {
+    try { localStorage.setItem('aces_ac_confirmed', JSON.stringify(confirmedActions)); } catch {}
+  }, [confirmedActions]);
+  useEffect(() => {
+    try { localStorage.setItem('aces_ac_dismissed', JSON.stringify([...dismissedActions])); } catch {}
+  }, [dismissedActions]);
 
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<{
@@ -143,81 +228,11 @@ const ActionCenter: React.FC = () => {
   } | null>(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
 
-  // Fetch all data
-  useEffect(() => {
-    if (!selectedAgent) { setLoading(false); return; }
-    const fetchData = async () => {
-      setLoading(true);
-      try {
-        const campaignsRes = await apiService.getHierarchicalCampaigns(selectedAgent.id, datePreset);
-        const rawData = campaignsRes.data;
-        const campaignList = rawData?.data?.campaigns || rawData?.campaigns || [];
-        setCampaigns(campaignList);
-
-        // Find all campaigns that have ad sets with performance data
-        const campaignsWithData = campaignList.filter((c: any) =>
-          (c.ad_sets || []).some((as: any) => as.performance_metrics?.spend)
-        );
-        const primaryCampaign = campaignsWithData[0] || campaignList[0];
-
-        // Run optimization analysis against ALL campaigns with data (merge recommendations)
-        const optPromises = campaignsWithData.length > 0
-          ? campaignsWithData.map((c: any) =>
-              apiService.runOptimizationAnalysis(selectedAgent.id, c.id, ['all'], false).catch(() => null)
-            )
-          : [];
-
-        const [notifRes, dailyRes, ageRes, pixelRes, ...optResults] = await Promise.allSettled([
-          apiService.getNotifications(selectedAgent.id),
-          primaryCampaign ? apiService.getDailyBreakdown(selectedAgent.id, primaryCampaign.id, datePreset) : Promise.resolve({ data: {} }),
-          primaryCampaign ? apiService.getAgeGenderBreakdown(selectedAgent.id, primaryCampaign.id, datePreset) : Promise.resolve({ data: {} }),
-          apiService.getPixelQuality(selectedAgent.id),
-          ...optPromises,
-        ]);
-
-        // Merge optimization recommendations from all campaigns
-        const allRecommendations: any[] = [];
-        let mergedSummary: any = {};
-        for (const optRes of optResults) {
-          if (optRes.status === 'fulfilled' && optRes.value?.data) {
-            const data = optRes.value.data;
-            const recs = data?.recommendations || data?.results?.recommendations || [];
-            allRecommendations.push(...recs);
-            if (data?.summary) {
-              mergedSummary = {
-                ...mergedSummary,
-                total_estimated_savings: (mergedSummary.total_estimated_savings || 0) + (data.summary.total_estimated_savings || 0),
-                total_estimated_revenue_increase: (mergedSummary.total_estimated_revenue_increase || 0) + (data.summary.total_estimated_revenue_increase || 0),
-                critical_issues: (mergedSummary.critical_issues || 0) + (data.summary.critical_issues || 0),
-                opportunities: (mergedSummary.opportunities || 0) + (data.summary.opportunities || 0),
-              };
-            }
-          }
-        }
-        if (allRecommendations.length > 0) {
-          setOptimization({ recommendations: allRecommendations, summary: mergedSummary });
-        }
-
-        if (notifRes.status === 'fulfilled') {
-          const notifs = notifRes.value.data;
-          setNotifications(Array.isArray(notifs) ? notifs : []);
-        }
-        if (dailyRes.status === 'fulfilled') {
-          const dd = dailyRes.value.data?.daily_data || [];
-          setDailyData(dd);
-        }
-        if (ageRes.status === 'fulfilled') {
-          const bd = ageRes.value.data?.breakdowns || [];
-          setAgeGenderData(bd);
-        }
-        if (pixelRes.status === 'fulfilled') {
-          setPixelData(pixelRes.value.data?.data || null);
-        }
-      } catch { setError('Failed to fetch data'); }
-      finally { setLoading(false); }
-    };
-    fetchData();
-  }, [selectedAgent, datePreset]);
+  // Data fetching is now handled by the TanStack Query hooks declared above.
+  // Layer 3: each hook has a stable cache key (e.g. ['campaigns', agentId,
+  // datePreset]). Other pages (Campaigns, AdSets, Ads, Top Creatives) using
+  // the same hooks share the cache, so navigation never re-fetches within
+  // the 5-min staleTime window.
 
   // ── Derived stats ──────────────────────────────────────────────
   // Filter campaigns by dropdown selection
@@ -272,7 +287,7 @@ const ActionCenter: React.FC = () => {
   const trueProfit = totalRevenue - totalSpend;
   const cpa = totalPurchases > 0 ? totalSpend / totalPurchases : 0;
 
-  const recommendations = optimization?.recommendations || optimization?.results?.recommendations || [];
+  const recommendations = optimization?.recommendations || [];
   const totalEstImpact = recommendations.reduce((sum: number, r: any) => sum + (r.estimated_savings || 0) + (r.estimated_revenue_increase || 0), 0);
 
   // ── Sparkline data from daily breakdown ────────────────────────
@@ -327,10 +342,11 @@ const ActionCenter: React.FC = () => {
         const revenue = getActionValue(m.action_values, ['purchase', 'omni_purchase']);
         const adRoas = spend > 0 ? revenue / spend : 0;
 
-        const video3s = getVideoMetricValue(m.video_3_sec_watched_actions)
-          || getVideoMetricValue(m.video_thruplay_watched_actions)
-          || getVideoMetricValue(m.video_30_sec_watched_actions)
-          || getActionValue(m.actions, ['video_view']);
+        // Hook rate = 3-second video views / impressions.
+        // Meta's "video_view" action = a 3+ second view (same as old video_3_sec_watched_actions).
+        // Ref: https://developers.facebook.com/docs/marketing-api/reference/ads-insights/
+        const video3s = getActionValue(m.actions, ['video_view'])
+          || getVideoMetricValue(m.video_30_sec_watched_actions);
         const hookRate = impressions > 0 && video3s > 0 ? (video3s / impressions) * 100 : null;
 
         const freq = parseFloat(m.frequency || '0');
@@ -422,17 +438,30 @@ const ActionCenter: React.FC = () => {
     : new Set(activeCampaigns.flatMap(c => (c.ad_sets || []).map((as: any) => as.id)));
 
   const actionItems = (() => {
+    // Merge both sources. The previous logic used an exclusive-OR gate that
+    // dropped every detector recommendation as soon as any notification existed,
+    // so the page only ever showed one item.
+    const priorityRank: Record<string, number> = { CRITICAL: 0, HIGH: 1, OPPORTUNITY: 2, MEDIUM: 3, LOW: 4 };
     const items: any[] = [];
-    for (const n of notifications) items.push({ id: n.id, source: 'notification', ...n });
-    if (items.length === 0) {
-      for (const rec of recommendations.slice(0, 8)) items.push({ id: rec.id, source: 'recommendation', ...rec });
-    }
-    return items
+    for (const n of notifications) items.push({ ...n, source: 'notification' as const });
+    for (const rec of recommendations) items.push({ ...rec, source: 'recommendation' as const });
+
+    const seen = new Set<string>();
+    const unique = items.filter(i => {
+      if (!i.id || seen.has(i.id)) return false;
+      seen.add(i.id);
+      return true;
+    });
+
+    unique.sort((a, b) => (priorityRank[a.priority] ?? 99) - (priorityRank[b.priority] ?? 99));
+
+    return unique
       .filter(item => !dismissedActions.has(item.id))
       .filter(item => {
         if (!activeAdSetIds) return true; // "all" selected
         return !item.related_entity_id || activeAdSetIds.has(item.related_entity_id);
-      });
+      })
+      .slice(0, 12);
   })();
 
   // ── Action handlers ────────────────────────────────────────────
@@ -461,9 +490,39 @@ const ActionCenter: React.FC = () => {
   };
 
   if (loading) {
+    // Skeleton layout mirroring the real page so users see the shape of the
+    // dashboard immediately. No spinning indicator, no layout shift when
+    // real data lands.
     return (
-      <div className="flex justify-center items-center min-h-[400px]">
-        <div className="w-8 h-8 rounded-full border-2 border-[#111110] border-t-transparent animate-spin" />
+      <div>
+        <div className="flex items-center gap-3 mb-5">
+          <Skeleton width={220} height={38} rounded="10px" />
+          <Skeleton width={140} height={12} />
+        </div>
+        <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-[14px]">Your Numbers</div>
+        <div className="grid grid-cols-5 gap-3 mb-8">
+          {repeat(5, i => <MetricCardSkeleton key={i} />)}
+        </div>
+        <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-[14px]">Account Status</div>
+        <div className="grid grid-cols-3 gap-3 mb-8">
+          {repeat(6, i => <StatusCardSkeleton key={i} />)}
+        </div>
+        <div className="grid grid-cols-2 gap-5 mb-8">
+          <div>
+            <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-[14px]">Funnel</div>
+            <FunnelSkeleton />
+          </div>
+          <div>
+            <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-[14px]">Top Creatives</div>
+            <div className="flex flex-col gap-3">
+              {repeat(3, i => <CreativeCardSkeleton key={i} />)}
+            </div>
+          </div>
+        </div>
+        <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-[14px]">Actions Needed</div>
+        <div className="flex flex-col gap-[10px]">
+          {repeat(3, i => <ActionCardSkeleton key={i} />)}
+        </div>
       </div>
     );
   }
@@ -496,9 +555,9 @@ const ActionCenter: React.FC = () => {
 
       {/* ── Section 1: Your Numbers ───────────────────────────── */}
       <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-3">Your Numbers</div>
-      <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-[2fr_1fr_1fr_1fr_1fr] gap-[10px] mb-[10px]">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-[10px] mb-[10px] overflow-hidden">
         {/* Hero: True Profit */}
-        <div className="bg-[#111110] text-white rounded-[14px] border border-[#111110] p-5 hover:shadow-lg transition-shadow">
+        <div className="sm:col-span-2 lg:col-span-1 bg-[#111110] text-white rounded-[14px] border border-[#111110] p-5 hover:shadow-lg transition-shadow">
           <div className="text-[12px] font-medium text-white/[0.55] mb-[10px]">True Profit this period</div>
           <div className="font-display text-[38px] font-bold leading-none tracking-[-0.02em]">
             {trueProfit !== 0 ? `$${trueProfit.toLocaleString(undefined, { maximumFractionDigits: 0 })}` : '—'}
@@ -577,7 +636,7 @@ const ActionCenter: React.FC = () => {
 
       {/* ── Section 2: Account Status ─────────────────────────── */}
       <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8] mb-3 mt-8">Account Status</div>
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2 mb-[10px]">
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 mb-[10px]">
         {healthCards.map((card, i) => (
           <div key={i} className="bg-white border border-[#E8E7E3] rounded-xl p-[14px] flex items-center gap-3">
             <span className="text-[18px] shrink-0">{card.icon}</span>
@@ -600,17 +659,20 @@ const ActionCenter: React.FC = () => {
           <div className="flex items-center justify-between mb-4">
             <div className="text-[14px] font-bold">Customer journey this period</div>
           </div>
-          <div className="flex items-end gap-0 h-[120px] mb-4">
+          <div className="flex items-end gap-0 mb-4">
             {funnelSteps.map((step, i) => {
-              const barHeight = step.value > 0 ? Math.max(8, (step.value / maxFunnelValue) * 70) : 4;
+              // Use log scale so extreme differences (449K vs 32) don't make small bars invisible
+              const logVal = step.value > 0 ? Math.log10(step.value + 1) : 0;
+              const logMax = Math.log10(maxFunnelValue + 1);
+              const barHeight = logMax > 0 ? Math.max(6, (logVal / logMax) * 60) : 4;
               return (
                 <div key={i} className="flex-1 flex flex-col items-center px-1">
-                  <div className="w-full flex items-end justify-center h-[70px]">
-                    <div className="w-[70%] rounded-t-[5px]" style={{ height: barHeight, background: step.color }} />
+                  <div className="w-full flex items-end justify-center" style={{ height: 60 }}>
+                    <div className="w-[65%] rounded-t-[4px]" style={{ height: barHeight, background: step.color }} />
                   </div>
-                  <div className="text-[10px] text-[#AEADA8] text-center mt-2 font-medium uppercase tracking-[0.06em] leading-[1.3] whitespace-pre-line">{step.label}</div>
-                  <div className="font-display text-[14px] font-bold text-center mt-1">{step.value > 0 ? formatNum(step.value) : '—'}</div>
-                  <div className="text-[11px] text-center mt-[2px] font-semibold" style={{ color: step.dropColor }}>
+                  <div className="text-[10px] text-[#AEADA8] text-center mt-[6px] font-medium uppercase tracking-[0.06em] leading-[1.3] whitespace-pre-line">{step.label}</div>
+                  <div className="font-display text-[13px] font-bold text-center mt-[3px]">{step.value > 0 ? formatNum(step.value) : '—'}</div>
+                  <div className="text-[11px] text-center mt-[1px] font-semibold" style={{ color: step.dropColor }}>
                     {step.drop !== null ? `${step.drop.toFixed(1)}%` : '—'}
                   </div>
                 </div>
@@ -633,14 +695,29 @@ const ActionCenter: React.FC = () => {
             <div className="flex flex-col">
               {topAds.map((ad, i) => (
                 <div key={ad.id} className={`flex items-center gap-3 py-[13px] ${i < topAds.length - 1 ? 'border-b border-[#E8E7E3]' : ''}`}>
-                  <div className="w-9 h-9 rounded-lg bg-[#F7F7F5] border border-[#E8E7E3] overflow-hidden shrink-0">
-                    {ad.creative?.thumbnail_url || ad.creative?.image_url ? (
-                      <img src={ad.creative.thumbnail_url || ad.creative.image_url} alt="" className="w-full h-full object-cover" />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-[16px]">
-                        {ad.hookRate !== null ? '🎥' : '🖼'}
-                      </div>
-                    )}
+                  <div className="w-9 h-9 rounded-lg bg-[#F7F7F5] border border-[#E8E7E3] overflow-hidden shrink-0 relative">
+                    {(() => {
+                      const info = thumbnails[ad.creative?.id];
+                      const url = info?.thumbnail_url || ad.creative?.thumbnail_url || ad.creative?.image_url;
+                      const isVideo = !!info?.video_id || info?.object_type === 'VIDEO';
+                      if (url) {
+                        return (
+                          <>
+                            <img src={url} alt="" className="w-full h-full object-cover" />
+                            {isVideo && (
+                              <div className="absolute inset-0 flex items-center justify-center bg-black/20">
+                                <span className="text-white text-[12px]">▶</span>
+                              </div>
+                            )}
+                          </>
+                        );
+                      }
+                      return (
+                        <div className="w-full h-full flex items-center justify-center text-[16px]">
+                          {ad.hookRate !== null ? '🎥' : '🖼'}
+                        </div>
+                      );
+                    })()}
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="text-[13.5px] font-semibold truncate">{ad.name}</div>
@@ -680,14 +757,22 @@ const ActionCenter: React.FC = () => {
       </div>
 
       {/* ── Section 4: Actions Needed ─────────────────────────── */}
-      {actionItems.length > 0 && (
+      {(actionItems.length > 0 || optimizationLoading) && (
         <>
           <div className="flex items-center justify-between mb-[14px] mt-8">
             <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#AEADA8]">Actions Needed</div>
             <div className="text-[12px] font-semibold text-[#6B6A66]">
-              {actionItems.length} items · estimated impact <b className="text-[#111110]">+${Math.round(totalEstImpact)}/day</b>
+              {actionItems.length > 0
+                ? <>{actionItems.length} items · estimated impact <b className="text-[#111110]">+${Math.round(totalEstImpact)}/day</b>{optimizationLoading && <span className="ml-2 text-[#AEADA8]">· finding more…</span>}</>
+                : <span className="text-[#AEADA8]">Looking for opportunities…</span>}
             </div>
           </div>
+          {actionItems.length === 0 && optimizationLoading && (
+            <div className="bg-white border border-[#E8E7E3] rounded-[14px] px-5 py-[18px] flex items-center gap-3">
+              <div className="w-4 h-4 rounded-full border-2 border-[#AEADA8] border-t-transparent animate-spin" />
+              <div className="text-[13px] text-[#6B6A66]">Analyzing campaigns for budget waste, creative fatigue, and scaling opportunities…</div>
+            </div>
+          )}
           <div className="flex flex-col gap-[10px]">
             {actionItems.map((item) => {
               const sev = item.source === 'recommendation' ? getSeverity(item) : (item.type || 'info');

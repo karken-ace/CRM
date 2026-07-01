@@ -532,19 +532,32 @@ export function calculateCampaignHealth(adSets: any[]): CampaignHealth {
   allInsights.push(...analyzeAudienceOverlap(adSets));
   allInsights.push(...analyzeTimeBasedPatterns(adSets));
   
-  // Calculate health score - WEIGHTED HEAVILY ON CONVERSION ISSUES
-  let score = 100;
-  
+  // Calculate health score. Each warning category contributes at most a
+  // bounded amount to the deduction — previously every warning deducted
+  // independently, which dropped the score to 0 on any account with many
+  // small issues (e.g. 19 insights ⇒ floor of 0). The fix: group by
+  // category, sum within group, then cap each group's total contribution.
+  // This preserves the "more issues = lower score" signal while preventing
+  // bottoming out.
+  const PER_CATEGORY_CAP = 25;          // any one category can drop at most 25 pts
+  const CONVERSION_CAP = 35;            // CRO issues are weightier but still bounded
+  const conversionCategories = new Set(['Conversion Rate', 'Conversion Funnel']);
+
+  const deductionByCategory: Record<string, number> = {};
   for (const insight of allInsights) {
-    if (insight.type === 'warning') {
-      // Conversion-related warnings have DOUBLE impact on health score
-      const isConversionIssue = insight.category === 'Conversion Rate' || insight.category === 'Conversion Funnel';
-      const baseDeduction = insight.priority === 'critical' ? 20 : insight.priority === 'high' ? 12 : 6;
-      const deduction = isConversionIssue ? baseDeduction * 1.5 : baseDeduction;
-      score -= deduction;
-    }
+    if (insight.type !== 'warning') continue;
+    const base = insight.priority === 'critical' ? 20 : insight.priority === 'high' ? 12 : 6;
+    const isConversion = conversionCategories.has(insight.category);
+    const weighted = isConversion ? base * 1.5 : base;
+    deductionByCategory[insight.category] = (deductionByCategory[insight.category] || 0) + weighted;
   }
-  
+
+  let score = 100;
+  for (const [category, raw] of Object.entries(deductionByCategory)) {
+    const cap = conversionCategories.has(category) ? CONVERSION_CAP : PER_CATEGORY_CAP;
+    score -= Math.min(raw, cap);
+  }
+
   score = Math.max(0, Math.min(100, score));
   
   const status = score >= 80 ? 'excellent' : 

@@ -100,6 +100,11 @@ class ApiService {
     return this.api.get('/api/agents/');
   }
 
+  /** Force the agent to do an immediate Meta sync (backs the Refresh button). */
+  async triggerSync(agentId: string): Promise<{ data: { status: string; counts?: any; synced_at?: string } }> {
+    return this.api.post('/api/sync/trigger', { agent_id: agentId });
+  }
+
   async createAgent(agent: AgentCreate): Promise<{ data: Agent }> {
     return this.api.post('/api/agents/', agent);
   }
@@ -172,6 +177,10 @@ class ApiService {
     return this.api.put(`/meta/adsets/${adsetId}/status?agent_id=${agentId}`, { status });
   }
 
+  async updateAdStatus(agentId: string, adId: string, status: 'ACTIVE' | 'PAUSED' | 'ARCHIVED'): Promise<{ data: any }> {
+    return this.api.put(`/meta/ads/${adId}/status?agent_id=${agentId}`, { status });
+  }
+
   async getCampaignOptimization(agentId: string, campaignId: string): Promise<{ data: any }> {
     return this.api.get(`/meta/optimization/${campaignId}?agent_id=${agentId}`);
   }
@@ -202,6 +211,24 @@ class ApiService {
 
   async getPixelQuality(agentId: string): Promise<{ data: any }> {
     return this.api.get(`/meta/pixel-quality?agent_id=${agentId}`);
+  }
+
+  async getCreativeThumbnails(agentId: string, creativeIds: string[]): Promise<{ data: any }> {
+    return this.api.post('/meta/creatives/thumbnails', {
+      agent_id: agentId,
+      creative_ids: creativeIds,
+    });
+  }
+
+  /** Direct MP4 URL for an ad — extracted from Meta's preview iframe so we
+   *  can render <video> tags client-side without embedding the full Meta
+   *  iframe (which loads ~1MB of FB JS and spams the console). */
+  async getAdVideoUrl(agentId: string, adId: string): Promise<{ data: { status: string; video_url?: string; message?: string } }> {
+    return this.api.get(`/meta/ads/${adId}/video-url?agent_id=${agentId}`);
+  }
+
+  async getAdPreview(agentId: string, adId: string, adFormat: string = 'DESKTOP_FEED_STANDARD'): Promise<{ data: any }> {
+    return this.api.get(`/meta/ads/${adId}/preview?agent_id=${agentId}&ad_format=${adFormat}`);
   }
 
   // Ad Set Rules endpoints
@@ -307,11 +334,38 @@ class ApiService {
     });
   }
 
-  async analyzeCreative(agentId: string, creativeData: any, campaignContext?: any): Promise<{ data: any }> {
+  async analyzeCreative(agentId: string, creativeData: any, campaignContext?: any, currency?: string | null): Promise<{ data: any }> {
     return this.api.post('/api/optimization-insights/creative-analysis', {
       agent_id: agentId,
       creative_data: creativeData,
       campaign_context: campaignContext,
+      currency: currency || undefined,
+    });
+  }
+
+  /** Free-form AI chat for the simple dashboard's right panel.
+   *  Returns a short grounded answer based on the provided context. */
+  async aiChat(question: string, context?: any): Promise<{ data: { answer: string } }> {
+    return this.api.post('/api/ai-chat/ask', { question, context });
+  }
+
+  async cloneWinner(
+    agentId: string,
+    adId: string,
+    creativeId: string,
+    performance: { roas: number; hook_rate: number; hold_rate: number; top_audience?: string },
+    dateRange?: string,
+    adName?: string,
+    demoVideoPath?: string
+  ): Promise<{ data: any }> {
+    return this.api.post('/api/clone-winner', {
+      agent_id: agentId,
+      ad_id: adId,
+      creative_id: creativeId,
+      performance,
+      date_range: dateRange || 'last_30d',
+      ad_name: adName,
+      demo_video_path: demoVideoPath,
     });
   }
 
@@ -329,14 +383,33 @@ class ApiService {
 
   async executeRecommendationAction(
     agentId: string,
-    actionType: 'pause' | 'activate' | 'budget',
+    actionType:
+      | 'pause'
+      | 'activate'
+      | 'archive'
+      | 'budget'
+      | 'duplicate'
+      | 'set_frequency_cap'
+      | 'set_bid_strategy',
     entityId: string,
-    actionParams?: { daily_budget?: number; lifetime_budget?: number }
+    actionParams?: {
+      daily_budget?: number;
+      lifetime_budget?: number;
+      max_frequency?: number;
+      interval_days?: number;
+      event?: 'IMPRESSIONS' | 'REACH';
+      bid_strategy?: 'LOWEST_COST_WITHOUT_CAP' | 'LOWEST_COST_WITH_BID_CAP' | 'COST_CAP' | 'LOWEST_COST_WITH_MIN_ROAS';
+      bid_amount?: number;
+      status_option?: 'PAUSED' | 'ACTIVE';
+      rename_suffix?: string;
+    },
+    entityType?: 'ad' | 'adset'
   ): Promise<{ data: any }> {
     return this.api.post('/api/optimization-insights/execute-action', {
       agent_id: agentId,
       action_type: actionType,
       entity_id: entityId,
+      entity_type: entityType,
       action_params: actionParams,
     });
   }
@@ -376,6 +449,105 @@ class ApiService {
     if (lifetimeBudget !== undefined) params.lifetime_budget = lifetimeBudget;
     return this.api.put(`/meta/adsets/${adsetId}/budget?agent_id=${agentId}`, params);
   }
+
+  /* ── Portfolio (universal shell) ──────────────────────────────────── */
+
+  async getPortfolioAccounts(): Promise<PortfolioAccountsResponse> {
+    const r = await this.api.get<PortfolioAccountsResponse>('/api/portfolio/accounts');
+    return r.data;
+  }
+
+  async getPortfolioKpis(period: PortfolioPeriod = 'last_7d'): Promise<PortfolioKpisResponse> {
+    const r = await this.api.get<PortfolioKpisResponse>(`/portfolio/kpis?period=${period}`);
+    return r.data;
+  }
+
+  async getPortfolioActionQueue(): Promise<PortfolioActionQueueResponse> {
+    const r = await this.api.post<PortfolioActionQueueResponse>('/api/portfolio/action-queue', {});
+    return r.data;
+  }
+
+  async getPortfolioActivity(filters: PortfolioActivityFilters = {}): Promise<PortfolioActivityResponse> {
+    const params = new URLSearchParams();
+    if (filters.agent_id) params.set('agent_id', filters.agent_id);
+    if (filters.campaign_id) params.set('campaign_id', filters.campaign_id);
+    if (filters.source_type) params.set('source_type', filters.source_type);
+    if (filters.since != null) params.set('since', String(filters.since));
+    if (filters.limit != null) params.set('limit', String(filters.limit));
+    const qs = params.toString();
+    const r = await this.api.get<PortfolioActivityResponse>(`/api/portfolio/activity${qs ? '?' + qs : ''}`);
+    return r.data;
+  }
+}
+
+/* ── Portfolio types ────────────────────────────────────────────────── */
+
+export type PortfolioPeriod = 'today' | 'yesterday' | 'last_7d' | 'last_30d';
+
+export interface PortfolioAccount {
+  id: string;
+  name: string;
+  status: 'green' | 'amber' | 'red';
+  spend: number;
+  revenue: number;
+  roas: number;
+  target: number;
+  flags: number;
+  agent_status: string;
+}
+export interface PortfolioAccountsResponse { accounts: PortfolioAccount[]; }
+
+export interface PortfolioKpis {
+  spend: number;
+  revenue: number;
+  conversions: number;
+  cpa: number;
+  link_clicks: number;
+  cpc: number;
+  roas: number;
+}
+export interface PortfolioKpisResponse { period: PortfolioPeriod; kpis: PortfolioKpis; }
+
+export interface PortfolioQueueItem {
+  id: string;
+  sev: 'high' | 'med' | 'low';
+  acct: string;
+  acct_name: string;
+  entity_id: string;
+  entity_type: 'adset' | 'ad';
+  unit: string;
+  roas: number | null;
+  issue: string;
+  stake: number;
+  type: 'kill' | 'budget' | 'watch';
+  module: string;
+  priority: string;
+  confidence: number;
+}
+export interface PortfolioActionQueueResponse { items: PortfolioQueueItem[]; count: number; }
+
+export interface PortfolioActivityEntry {
+  id: string;
+  user_id: string;
+  agent_id: string;
+  campaign_id?: string;
+  ad_set_id?: string;
+  ad_id?: string;
+  source: string;
+  actor: string;
+  action_type: 'pause' | 'activate' | 'budget_adjust' | 'alert' | 'flag';
+  description: string;
+  context?: Record<string, unknown>;
+  created_at: string;
+}
+export interface PortfolioActivityResponse { entries: PortfolioActivityEntry[]; count: number; }
+export interface PortfolioActivityFilters {
+  agent_id?: string;
+  campaign_id?: string;
+  source_type?: 'auto' | 'manual';
+  /** Number of days back from now; omit for no time filter. */
+  since?: number;
+  limit?: number;
 }
 
 export const apiService = new ApiService();

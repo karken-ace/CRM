@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { CreativeData } from './CreativeCard';
 import { apiService } from '../services/api';
 import { showToast } from './Toast';
+import { formatCurrency } from '../utils/currency';
 
 interface CreativeAnalysisPanelProps {
   creative: CreativeData | null;
@@ -9,11 +10,13 @@ interface CreativeAnalysisPanelProps {
   onClose: () => void;
   agentId?: string;
   campaignContext?: { objective?: string; totalSpend?: number; roas?: number; adCount?: number };
+  /** Ad-account billing currency (ISO 4217). Falls back to USD if missing. */
+  currency?: string | null;
 }
 
-/* ─── Generate analysis from metrics ─────────────────────────────────────── */
+/* ─── Fallbacks used when the Claude /creative-analysis call fails ──────── */
 
-function generateAnalysis(c: CreativeData) {
+function generateAnalysis(c: CreativeData, currency?: string | null) {
   const hookText = c.hookRate && c.hookRate > 50
     ? 'Strong opening — captures attention within first 2 seconds with emotional or curiosity-driven hook.'
     : c.hookRate && c.hookRate > 30
@@ -42,7 +45,8 @@ function generateAnalysis(c: CreativeData) {
 
   const hookLift = c.hookRate && c.hookRate < 50 ? '+8–15%' : c.hookRate ? '+3–5%' : 'N/A';
   const ctrLift = c.ctr < 2 ? '+0.5–0.8%' : c.ctr < 3 ? '+0.2–0.4%' : '+0.1–0.2%';
-  const budget = c.status === 'kill' ? '$0' : c.roas >= 3 ? '$100/day' : '$50/day';
+  const dailyAmount = c.status === 'kill' ? 0 : c.roas >= 3 ? 100 : 50;
+  const budget = dailyAmount === 0 ? formatCurrency(0, currency, { fractionDigits: 0 }) : `${formatCurrency(dailyAmount, currency, { fractionDigits: 0 })}/day`;
 
   return { hook: hookText, visual: visualText, emotion: emotionText, cta: ctaText, hookLift, ctrLift, budget };
 }
@@ -97,7 +101,7 @@ function generateHooks(c: CreativeData): string[] {
 
 /* ─── Component ──────────────────────────────────────────────────────────── */
 
-const CreativeAnalysisPanel: React.FC<CreativeAnalysisPanelProps> = ({ creative, isOpen, onClose, agentId, campaignContext }) => {
+const CreativeAnalysisPanel: React.FC<CreativeAnalysisPanelProps> = ({ creative, isOpen, onClose, agentId, campaignContext, currency }) => {
   const [activeTab, setActiveTab] = useState<'analysis' | 'brief' | 'hooks'>('analysis');
   const [loading, setLoading] = useState(true);
   const [analysis, setAnalysis] = useState<any>(null);
@@ -116,8 +120,12 @@ const CreativeAnalysisPanel: React.FC<CreativeAnalysisPanelProps> = ({ creative,
 
     const fetchAnalysis = async () => {
       try {
+        // Lightweight path for EVERY creative — video or not. Calls the
+        // Claude-backed /creative-analysis endpoint which returns per-ad
+        // analysis/brief/hooks from performance metrics in a few seconds.
+        // Deep video analysis + 5-concept generation lives behind the
+        // separate Clone Winner button, so these two features don't overlap.
         if (agentId) {
-          // Call real AI analysis endpoint
           const res = await apiService.analyzeCreative(agentId, {
             name: creative.name,
             format: creative.format,
@@ -132,25 +140,23 @@ const CreativeAnalysisPanel: React.FC<CreativeAnalysisPanelProps> = ({ creative,
             createdTime: creative.createdTime,
             campaignName: creative.campaignName,
             adSetName: creative.adSetName,
-          }, campaignContext);
+          }, campaignContext, currency);
 
           if (!cancelled) {
             const data = res.data?.data || res.data;
-            setAnalysis(data.analysis || generateAnalysis(creative));
+            setAnalysis(data.analysis || generateAnalysis(creative, currency));
             setBrief(data.brief || generateBrief(creative));
             setHooks(data.hooks || generateHooks(creative));
           }
         } else {
-          // Fallback to client-side generation when no agent
-          setAnalysis(generateAnalysis(creative));
+          setAnalysis(generateAnalysis(creative, currency));
           setBrief(generateBrief(creative));
           setHooks(generateHooks(creative));
         }
       } catch (err) {
         console.error('Creative analysis failed:', err);
-        // Fallback to client-side generation on error
         if (!cancelled) {
-          setAnalysis(generateAnalysis(creative));
+          setAnalysis(generateAnalysis(creative, currency));
           setBrief(generateBrief(creative));
           setHooks(generateHooks(creative));
         }
@@ -233,7 +239,7 @@ const CreativeAnalysisPanel: React.FC<CreativeAnalysisPanelProps> = ({ creative,
                 <div className="text-[12px] text-[#6B6A66]">ROAS <b className="text-[#111110]">{c.roas > 0 ? `${c.roas.toFixed(1)}×` : '—'}</b></div>
                 <div className="text-[12px] text-[#6B6A66]">Hook <b className="text-[#111110]">{hookDisplay}</b></div>
                 <div className="text-[12px] text-[#6B6A66]">CTR <b className="text-[#111110]">{c.ctr > 0 ? `${c.ctr.toFixed(1)}%` : '—'}</b></div>
-                <div className="text-[12px] text-[#6B6A66]">Spend <b className="text-[#111110]">${c.spend.toFixed(0)}</b></div>
+                <div className="text-[12px] text-[#6B6A66]">Spend <b className="text-[#111110]">{formatCurrency(c.spend, currency, { fractionDigits: 0 })}</b></div>
               </div>
             </div>
           </div>
@@ -339,7 +345,7 @@ const CreativeAnalysisPanel: React.FC<CreativeAnalysisPanelProps> = ({ creative,
                     ))}
                   </div>
                   <div className="mt-[14px] p-[13px_15px] bg-[#F7F7F5] border border-[#E8E7E3] rounded-[10px] text-[13px] text-[#6B6A66] leading-[1.6]">
-                    <b className="text-[#111110]">How to test:</b> Run each hook at $30–50/day for 3 days with identical visuals. The highest hook rate wins — scale that one.
+                    <b className="text-[#111110]">How to test:</b> Run each hook at {formatCurrency(30, currency, { fractionDigits: 0 })}–{formatCurrency(50, currency, { fractionDigits: 0 })}/day for 3 days with identical visuals. The highest hook rate wins — scale that one.
                   </div>
                 </>
               )}

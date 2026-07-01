@@ -12,4 +12,7 @@ export * from './PasswordReset';
 export * from './AdSetRule';
 export * from './CampaignConfig';
 export * from './Notification';
+export * from './CreativeAnalysis';
+export * from './ConceptCache';
+export * from './ActionLog';
 

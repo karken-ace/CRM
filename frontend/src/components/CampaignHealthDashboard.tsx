@@ -146,7 +146,7 @@ const CampaignHealthDashboard: React.FC<CampaignHealthProps> = ({ agentId, campa
         conditions: [
           {
             field: 'spend',
-            operator: 'greater_than',
+            operator: 'greater_than' as const,
             value: 0, // Will match ad sets with any spend
           },
         ],

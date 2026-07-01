@@ -45,7 +45,7 @@ router.post('/', authenticate, requireRoles('ADMIN'), [
 
     await user.save();
 
-    const userResponse = user.toObject();
+    const userResponse: any = user.toObject();
     delete userResponse.password_hash;
 
     res.status(201).json(userResponse);
@@ -60,7 +60,7 @@ router.get('/', authenticate, requireRoles('ADMIN'), async (req: AuthRequest, re
   try {
     const users = await User.find().sort({ created_at: -1 });
     const usersResponse = users.map(user => {
-      const userObj = user.toObject();
+      const userObj: any = user.toObject();
       delete userObj.password_hash;
       return userObj;
     });

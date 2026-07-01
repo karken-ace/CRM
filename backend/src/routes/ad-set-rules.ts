@@ -134,7 +134,7 @@ router.post('/generate', authenticate, requireRoles('USER', 'ADMIN'), [
     });
   } catch (error: any) {
     console.error('Generate rule error:', error);
-    if (error.message.includes('OpenAI') || error.message.includes('API key')) {
+    if (error.message.includes('Anthropic') || error.message.includes('API key')) {
       return res.status(503).json({ detail: error.message });
     }
     res.status(500).json({ detail: error.message || 'Internal server error' });
@@ -317,7 +317,7 @@ router.post('/', authenticate, requireRoles('USER', 'ADMIN'), [
     // Execute immediately if requested (applies action to matching ad sets NOW)
     if (execute_immediately) {
       try {
-        executionResult = await executeRule(rule);
+        executionResult = await executeRule(rule, req.user!.id);
       } catch (execError: any) {
         console.error('Immediate execution error:', execError);
         executionResult = {
@@ -607,8 +607,9 @@ router.post('/:rule_id/execute', authenticate, requireRoles('USER', 'ADMIN'), as
       return res.status(400).json({ detail: 'Rule is not active' });
     }
 
-    // Execute the rule
-    const result = await executeRule(rule);
+    // Execute the rule. Manual invocations: actor is the signed-in user so
+    // the activity feed renders MANUAL instead of AUTO.
+    const result = await executeRule(rule, req.user!.id);
 
     res.json(result);
   } catch (error: any) {

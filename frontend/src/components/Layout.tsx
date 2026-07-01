@@ -1,9 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { useAgent } from '../contexts/AgentContext';
 import { useDateRange, DatePreset } from '../contexts/DateRangeContext';
 import { apiService } from '../services/api';
 import AIChatPanel from './AIChatPanel';
+import LayoutModeToggle from './LayoutModeToggle';
+import { useCampaignsSyncStatus } from '../hooks/queries';
 
 /* ─── Types ──────────────────────────────────────────────────────────────── */
 
@@ -120,8 +123,43 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   const [actionCount, setActionCount] = useState(0);
   const navigate = useNavigate();
   const location = useLocation();
+  const queryClient = useQueryClient();
   const { agents, selectedAgent, setSelectedAgent } = useAgent();
   const { datePreset, setDatePreset } = useDateRange();
+
+  // Sync metadata observed from the shared campaigns cache. Updates without
+  // re-fetching whenever the cache changes (e.g. after Refresh or after the
+  // 5-min stale interval triggers a background re-validation).
+  const sync = useCampaignsSyncStatus(selectedAgent?.id, datePreset);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    if (refreshing || !selectedAgent?.id) return;
+    setRefreshing(true);
+    try {
+      // Step 1: tell the agent to do an immediate Meta sync. Without this,
+      // Refresh would only re-read Mongo and could still show stale data.
+      // Failure here isn't fatal — we still invalidate the frontend cache
+      // so any newer data already in Mongo gets pulled.
+      try {
+        await apiService.triggerSync(selectedAgent.id);
+      } catch {
+        // The agent sync may time out on cold caches; the scheduled loop
+        // will catch up. Don't block the refresh on this.
+      }
+      // Step 2: invalidate every dashboard-related query. TanStack Query
+      // refetches them on next observer mount; visible pages refetch now.
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['campaigns'] }),
+        queryClient.invalidateQueries({ queryKey: ['breakdown'] }),
+        queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+        queryClient.invalidateQueries({ queryKey: ['optimization'] }),
+        queryClient.invalidateQueries({ queryKey: ['pixel-quality'] }),
+      ]);
+    } finally {
+      setTimeout(() => setRefreshing(false), 400);
+    }
+  };
 
   // Fetch action count for badge
   useEffect(() => {
@@ -347,10 +385,26 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
             ))}
           </div>
 
-          {/* Right: sync + user */}
+          {/* Right: sync + layout toggle + user */}
           <div className="flex items-center gap-3">
-            <div className="hidden sm:block text-[12px] text-[#AEADA8]">
-              Updated <b className="text-[#16A34A] font-semibold">{timeAgo(selectedAgent?.last_heartbeat_at)}</b>
+            <LayoutModeToggle variant="light" />
+            <div className="hidden sm:flex items-center gap-2 text-[12px] text-[#AEADA8]">
+              {sync.lastSyncedAt ? (
+                <>Synced <b className="text-[#16A34A] font-semibold">{timeAgo(sync.lastSyncedAt)}</b>
+                  {sync.source === 'live' && <span className="text-[#D97706]" title="Served live; Mongo data was stale">·live</span>}
+                </>
+              ) : (
+                <span>Loading…</span>
+              )}
+              <button
+                onClick={handleRefresh}
+                disabled={refreshing}
+                title="Refresh all dashboard data"
+                className="ml-1 px-[10px] py-[5px] bg-white border border-[#E8E7E3] rounded-full text-[11px] font-semibold text-[#111110] hover:bg-[#F7F7F5] transition-colors disabled:opacity-50"
+              >
+                <span className={refreshing ? 'inline-block animate-spin' : ''}>↻</span>
+                {!refreshing && ' Refresh'}
+              </button>
             </div>
             <div
               className="flex items-center gap-2 bg-white border border-[#E8E7E3] rounded-full py-[5px] pl-[5px] pr-3 cursor-pointer"

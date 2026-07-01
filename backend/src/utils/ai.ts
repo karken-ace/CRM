@@ -3,6 +3,95 @@ import { config } from '../config';
 import { FIELD_CATEGORIES, ALL_FIELDS, calculateCampaignStatistics } from './ruleExecutor';
 import { calculateCampaignHealth, OptimizationInsight } from './campaignOptimizer';
 
+// Shared model for every Claude call in this file — same as Clone Winner.
+// Ref: https://docs.anthropic.com/en/api/messages
+const CLAUDE_MODEL = 'claude-sonnet-4-20250514';
+const ANTHROPIC_VERSION = '2023-06-01';
+
+/**
+ * Call Claude with a system + user prompt and parse the first text block as JSON.
+ * Strips common ```json markdown fences Claude adds despite instructions.
+ * Throws if the key is missing, the HTTP call fails, or the response isn't valid JSON.
+ */
+async function callClaudeJSON<T = any>(
+  systemPrompt: string,
+  userPrompt: string,
+  opts: { maxTokens?: number; temperature?: number; timeoutMs?: number } = {},
+): Promise<T> {
+  if (!config.anthropic.apiKey) {
+    throw new Error('Anthropic API key is not configured. Please add ANTHROPIC_API_KEY to your environment variables.');
+  }
+  const { maxTokens = 2048, temperature = 0.4, timeoutMs = 60000 } = opts;
+
+  const response = await axios.post(
+    'https://api.anthropic.com/v1/messages',
+    {
+      model: CLAUDE_MODEL,
+      max_tokens: maxTokens,
+      temperature,
+      system: systemPrompt,
+      messages: [{ role: 'user', content: userPrompt + '\n\nReturn ONLY valid JSON. No preamble, no markdown fences.' }],
+    },
+    {
+      headers: {
+        'x-api-key': config.anthropic.apiKey,
+        'anthropic-version': ANTHROPIC_VERSION,
+        'Content-Type': 'application/json',
+      },
+      timeout: timeoutMs,
+    },
+  );
+
+  let text: string = response.data?.content?.[0]?.text || '';
+  if (!text) throw new Error('Empty response from Claude');
+  text = text.replace(/```json\s*/g, '').replace(/```\s*/g, '').trim();
+  try {
+    return JSON.parse(text) as T;
+  } catch (e: any) {
+    throw new Error(`Failed to parse Claude JSON response: ${e.message}`);
+  }
+}
+
+/**
+ * Free-form Claude call — returns the raw text reply (not JSON). Used by the
+ * dashboard's AI chat panel so the user can ask arbitrary questions and get
+ * grounded answers, not just the keyword-matched templates the old panel
+ * shipped with.
+ */
+export async function callClaudeText(
+  systemPrompt: string,
+  userPrompt: string,
+  opts: { maxTokens?: number; temperature?: number; timeoutMs?: number } = {},
+): Promise<string> {
+  if (!config.anthropic.apiKey) {
+    throw new Error('Anthropic API key is not configured.');
+  }
+  const { maxTokens = 1024, temperature = 0.5, timeoutMs = 45000 } = opts;
+
+  const response = await axios.post(
+    'https://api.anthropic.com/v1/messages',
+    {
+      model: CLAUDE_MODEL,
+      max_tokens: maxTokens,
+      temperature,
+      system: systemPrompt,
+      messages: [{ role: 'user', content: userPrompt }],
+    },
+    {
+      headers: {
+        'x-api-key': config.anthropic.apiKey,
+        'anthropic-version': ANTHROPIC_VERSION,
+        'Content-Type': 'application/json',
+      },
+      timeout: timeoutMs,
+    },
+  );
+
+  const text: string = response.data?.content?.[0]?.text || '';
+  if (!text) throw new Error('Empty response from Claude');
+  return text.trim();
+}
+
 export interface RuleGenerationRequest {
   naturalLanguage: string;
   campaignData?: any;
@@ -271,17 +360,12 @@ Return a JSON object with this structure:
 export async function generateRuleFromNaturalLanguage(
   request: RuleGenerationRequest
 ): Promise<GeneratedRule> {
-  if (!config.openai.apiKey) {
-    throw new Error('OpenAI API key is not configured. Please add OPENAI_API_KEY to your environment variables.');
-  }
-
   const mode = request.mode || 'basic';
   const systemPrompt = buildSystemPrompt(mode);
 
   let userPrompt = `Convert this natural language request into a rule configuration:
 "${request.naturalLanguage}"`;
 
-  // Add campaign context if available
   if (request.campaignData) {
     userPrompt += `\n\nCampaign context:
 - Name: ${request.campaignData.name}
@@ -289,7 +373,6 @@ export async function generateRuleFromNaturalLanguage(
 - Objective: ${request.campaignData.objective || 'N/A'}`;
   }
 
-  // Add ad sets summary if available
   if (request.adSetsData && request.adSetsData.length > 0) {
     const stats = calculateCampaignStatistics(request.adSetsData);
     userPrompt += `\n\nCampaign Statistics:
@@ -300,49 +383,17 @@ export async function generateRuleFromNaturalLanguage(
 - Average Cost per Conversion: ${stats.averages.cost_per_conversion?.toFixed(2) || 'N/A'}`;
   }
 
-  userPrompt += `\n\nCreate a ${mode === 'advanced' ? 'sophisticated' : 'simple'} rule based on this request.
-Return ONLY valid JSON.`;
+  userPrompt += `\n\nCreate a ${mode === 'advanced' ? 'sophisticated' : 'simple'} rule based on this request.`;
 
   try {
-    const response = await axios.post(
-      'https://api.openai.com/v1/chat/completions',
-      {
-        model: 'gpt-4o',
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        temperature: 0.3,
-        response_format: { type: 'json_object' },
-      },
-      {
-        headers: {
-          'Authorization': `Bearer ${config.openai.apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        timeout: 30000,
-      }
-    );
-
-    const content = response.data.choices[0]?.message?.content;
-    if (!content) {
-      throw new Error('No response from OpenAI');
-    }
-
-    const parsed = JSON.parse(content);
-    
-    // Validate the structure
+    const parsed = await callClaudeJSON<GeneratedRule>(systemPrompt, userPrompt, { temperature: 0.3, timeoutMs: 30000 });
     if (!parsed.rule_name || !parsed.filter_config || !parsed.action) {
       throw new Error('Invalid rule structure from AI');
     }
-
-    return parsed as GeneratedRule;
+    return parsed;
   } catch (error: any) {
     if (error.response) {
-      throw new Error(`OpenAI API error: ${error.response.data?.error?.message || error.message}`);
-    }
-    if (error instanceof SyntaxError) {
-      throw new Error(`Failed to parse AI response: ${error.message}`);
+      throw new Error(`Anthropic API error: ${error.response.data?.error?.message || error.message}`);
     }
     throw error;
   }
@@ -446,7 +497,7 @@ export async function analyzeCampaign(
   let performanceInsights: string[] = [];
   let optimizationOpportunities: OptimizationSuggestion[] = [];
 
-  if (config.openai.apiKey) {
+  if (config.anthropic.apiKey) {
     try {
       const aiAnalysis = await getAIAnalysis(campaignData, adSetsData, summary, stats);
       performanceInsights = aiAnalysis.performance_insights || [];
@@ -671,28 +722,7 @@ ${JSON.stringify(adSetsSummary, null, 2)}
 
 Focus exclusively on strategies that will INCREASE the number of conversions and IMPROVE conversion rates.`;
 
-  const response = await axios.post(
-    'https://api.openai.com/v1/chat/completions',
-    {
-      model: 'gpt-4o',
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-      temperature: 0.4,
-      response_format: { type: 'json_object' },
-    },
-    {
-      headers: {
-        'Authorization': `Bearer ${config.openai.apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      timeout: 60000,
-    }
-  );
-
-  const content = response.data.choices[0]?.message?.content;
-  return JSON.parse(content);
+  return callClaudeJSON(systemPrompt, userPrompt, { temperature: 0.4, timeoutMs: 60000, maxTokens: 4000 });
 }
 
 // ── Creative Analysis with AI ────────────────────────────────────────────
@@ -719,15 +749,26 @@ export interface CreativeAnalysisResult {
 
 export async function analyzeCreative(
   creativeData: any,
-  campaignContext?: any
+  campaignContext?: any,
+  currency?: string | null,
 ): Promise<CreativeAnalysisResult> {
-  const fallback = generateFallbackCreativeAnalysis(creativeData);
+  const fallback = generateFallbackCreativeAnalysis(creativeData, currency);
 
-  if (!config.openai.apiKey) {
+  if (!config.anthropic.apiKey) {
     return fallback;
   }
 
+  const currencyCode = (currency || 'USD').toUpperCase();
+  const currencyExample = currencyCode === 'EUR' ? '€50/day'
+    : currencyCode === 'GBP' ? '£50/day'
+    : currencyCode === 'USD' ? '$50/day'
+    : `50 ${currencyCode}/day`;
+
   const systemPrompt = `You are ACES AI, an expert Meta advertising creative analyst. You analyze ad creatives and generate actionable insights based on performance data.
+
+The ad account's billing currency is ${currencyCode}. ALL monetary values you produce
+(spend, budgets, costs) must be written in ${currencyCode}. Never use a different
+currency symbol. If you write a budget, format it like ${currencyExample}.
 
 You MUST respond with a JSON object matching this EXACT structure:
 {
@@ -738,7 +779,7 @@ You MUST respond with a JSON object matching this EXACT structure:
     "cta": "1-2 sentence analysis of the call-to-action clarity and effectiveness",
     "hookLift": "predicted hook rate improvement if recommendations are applied, e.g. '+8-15%'",
     "ctrLift": "predicted CTR improvement, e.g. '+0.3-0.5%'",
-    "budget": "recommended daily test budget, e.g. '$50/day'"
+    "budget": "recommended daily test budget in ${currencyCode}, e.g. '${currencyExample}'"
   },
   "brief": {
     "title": "A short name for the new creative variation (3-5 words)",
@@ -805,34 +846,10 @@ BENCHMARKS:
 Based on these metrics, provide your analysis. Be specific about what's working, what's not, and what to do next. Reference the actual numbers.`;
 
   try {
-    const response = await axios.post(
-      'https://api.openai.com/v1/chat/completions',
-      {
-        model: 'gpt-4o',
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        temperature: 0.5,
-        response_format: { type: 'json_object' },
-      },
-      {
-        headers: {
-          'Authorization': `Bearer ${config.openai.apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        timeout: 30000,
-      }
-    );
-
-    const content = response.data.choices[0]?.message?.content;
-    const parsed = JSON.parse(content);
-
-    // Validate structure
+    const parsed = await callClaudeJSON<CreativeAnalysisResult>(systemPrompt, userPrompt, { temperature: 0.5, timeoutMs: 30000, maxTokens: 2048 });
     if (parsed.analysis && parsed.brief && Array.isArray(parsed.hooks)) {
-      return parsed as CreativeAnalysisResult;
+      return parsed;
     }
-
     console.error('AI returned unexpected structure, using fallback');
     return fallback;
   } catch (error: any) {
@@ -841,7 +858,13 @@ Based on these metrics, provide your analysis. Be specific about what's working,
   }
 }
 
-function generateFallbackCreativeAnalysis(c: any): CreativeAnalysisResult {
+function formatBudgetAmount(amount: number, currency?: string | null): string {
+  const code = (currency || 'USD').toUpperCase();
+  const symbol = code === 'EUR' ? '€' : code === 'GBP' ? '£' : code === 'USD' ? '$' : '';
+  return symbol ? `${symbol}${amount}` : `${amount} ${code}`;
+}
+
+function generateFallbackCreativeAnalysis(c: any, currency?: string | null): CreativeAnalysisResult {
   const roas = c.roas || 0;
   const hookRate = c.hookRate;
   const ctr = c.ctr || 0;
@@ -870,7 +893,11 @@ function generateFallbackCreativeAnalysis(c: any): CreativeAnalysisResult {
         : `CTR at ${ctr.toFixed(2)}% needs improvement. Try softer language like "see the results" instead of "Shop Now".`,
       hookLift: hookRate && hookRate < 40 ? '+8-15%' : '+3-5%',
       ctrLift: ctr < 2 ? '+0.5-0.8%' : '+0.2-0.4%',
-      budget: roas >= 2.5 ? '$100/day' : freq > 4 ? '$0 — pause first' : '$50/day',
+      budget: roas >= 2.5
+        ? `${formatBudgetAmount(100, currency)}/day`
+        : freq > 4
+          ? `${formatBudgetAmount(0, currency)} — pause first`
+          : `${formatBudgetAmount(50, currency)}/day`,
     },
     brief: {
       title: roas >= 2.5 ? 'Scale Variation' : freq > 4 ? 'Fresh Replacement' : 'Optimized Iteration',

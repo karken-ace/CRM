@@ -1,8 +1,12 @@
-import React, { useState, useEffect } from 'react';
-import { apiService } from '../services/api';
+import React, { useState } from 'react';
 import { MetaCampaign } from '../types';
 import { useAgent } from '../contexts/AgentContext';
 import { useDateRange } from '../contexts/DateRangeContext';
+import { useCreativeThumbnails } from '../hooks/useCreativeThumbnails';
+import AdPreviewModal from '../components/AdPreviewModal';
+import { Skeleton, ListRowSkeleton, repeat } from '../components/Skeleton';
+import ErrorBanner from '../components/ErrorBanner';
+import { useCampaigns } from '../hooks/queries';
 
 /* ─── Helpers ────────────────────────────────────────────────────────────── */
 
@@ -40,23 +44,20 @@ const statusColors: Record<string, string> = {
 const Ads: React.FC = () => {
   const { selectedAgent } = useAgent();
   const { datePreset } = useDateRange();
-  const [campaigns, setCampaigns] = useState<MetaCampaign[]>([]);
-  const [loading, setLoading] = useState(true);
+
+  // Shared cache — fetch is shared with Action Center / Campaigns / AdSets /
+  // Top Creatives. Identical (agent, datePreset) keys = no duplicate network.
+  const campaignsQuery = useCampaigns(selectedAgent?.id, datePreset);
+  const campaigns = (campaignsQuery.data || []) as MetaCampaign[];
+  const loading = campaignsQuery.isLoading;
+
+  const [previewAd, setPreviewAd] = useState<{ id: string; name: string } | null>(null);
   const [campaignFilter, setCampaignFilter] = useState<string>('all');
   const [adSetFilter, setAdSetFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
 
-  useEffect(() => {
-    if (!selectedAgent) { setLoading(false); return; }
-    setLoading(true);
-    apiService.getHierarchicalCampaigns(selectedAgent.id, datePreset)
-      .then(res => {
-        const list = res.data?.data?.campaigns || res.data?.campaigns || [];
-        setCampaigns(list);
-      })
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, [selectedAgent, datePreset]);
+  // Fetch creative thumbnails separately (hierarchical API doesn't include them)
+  const thumbnails = useCreativeThumbnails(selectedAgent?.id, campaigns);
 
   // Flatten all ads — attach ad set metrics since Meta doesn't return per-ad metrics in nested calls
   const allAds = campaigns.flatMap(c =>
@@ -87,11 +88,28 @@ const Ads: React.FC = () => {
   });
 
   if (loading) {
-    return <div className="flex justify-center items-center min-h-[300px]"><div className="w-8 h-8 rounded-full border-2 border-[#111110] border-t-transparent animate-spin" /></div>;
+    return (
+      <div>
+        <div className="flex items-center gap-3 mb-5">
+          <Skeleton width={280} height={38} rounded="10px" />
+          <Skeleton width={180} height={38} rounded="10px" />
+          <Skeleton width={120} height={38} rounded="10px" />
+        </div>
+        <div className="flex flex-col gap-[10px]">
+          {repeat(6, i => <ListRowSkeleton key={i} thumbnail />)}
+        </div>
+      </div>
+    );
   }
 
   return (
     <div>
+      {campaignsQuery.isError && (
+        <ErrorBanner
+          message="Couldn't load ads. Check that the agent is online or try Refresh."
+          onRetry={() => campaignsQuery.refetch()}
+        />
+      )}
       {/* Toolbar */}
       <div className="flex items-center gap-3 mb-5 flex-wrap">
         <div className="flex items-center gap-2 py-[9px] px-[14px] bg-white border border-[#E8E7E3] rounded-[10px] flex-1 max-w-[280px]">
@@ -133,13 +151,30 @@ const Ads: React.FC = () => {
                   <tr key={ad.id} className="border-b border-[#E8E7E3] hover:bg-[#FAFAF9] transition-colors">
                     <td className="px-5 py-[14px]">
                       <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-lg bg-[#F7F7F5] border border-[#E8E7E3] overflow-hidden shrink-0">
-                          {ad.creative?.thumbnail_url || ad.creative?.image_url ? (
-                            <img src={ad.creative.thumbnail_url || ad.creative.image_url} alt="" className="w-full h-full object-cover" />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center text-[10px] font-bold text-[#AEADA8]">AD</div>
-                          )}
-                        </div>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); setPreviewAd({ id: ad.id, name: ad.name || 'Ad' }); }}
+                          title="Click to preview"
+                          className="w-9 h-9 rounded-lg bg-[#F7F7F5] border border-[#E8E7E3] overflow-hidden shrink-0 relative cursor-pointer hover:ring-2 hover:ring-[#7C3AED] transition-all p-0"
+                        >
+                          {(() => {
+                            const info = thumbnails[ad.creative?.id];
+                            const url = info?.thumbnail_url || ad.creative?.thumbnail_url || ad.creative?.image_url;
+                            const isVideo = !!info?.video_id || info?.object_type === 'VIDEO';
+                            if (url) {
+                              return (
+                                <>
+                                  <img src={url} alt="" className="w-full h-full object-cover" />
+                                  {isVideo && (
+                                    <div className="absolute inset-0 flex items-center justify-center bg-black/20">
+                                      <span className="text-white text-[12px]">▶</span>
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            }
+                            return <div className="w-full h-full flex items-center justify-center text-[10px] font-bold text-[#AEADA8]">AD</div>;
+                          })()}
+                        </button>
                         <div className="text-[13.5px] font-semibold text-[#111110] truncate max-w-[200px]">{ad.name}</div>
                       </div>
                     </td>
@@ -159,6 +194,15 @@ const Ads: React.FC = () => {
           </table>
         </div>
       </div>
+
+      {/* Ad Preview Modal */}
+      <AdPreviewModal
+        isOpen={!!previewAd}
+        onClose={() => setPreviewAd(null)}
+        agentId={selectedAgent?.id}
+        adId={previewAd?.id}
+        adName={previewAd?.name}
+      />
     </div>
   );
 };

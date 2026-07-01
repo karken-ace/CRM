@@ -28,8 +28,11 @@ export const config = {
   agent: {
     baseUrl: process.env.AGENT_BASE_URL || 'http://localhost:9000',
   },
-  openai: {
-    apiKey: process.env.OPENAI_API_KEY || '',
+  anthropic: {
+    apiKey: process.env.ANTHROPIC_API_KEY || '',
+  },
+  gemini: {
+    apiKey: process.env.GEMINI_API_KEY || '',
   },
 };
 
