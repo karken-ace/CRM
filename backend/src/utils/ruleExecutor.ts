@@ -1,6 +1,7 @@
 import axios from 'axios';
-import { Agent } from '../models';
+import { Agent, ActionLog } from '../models';
 import { config } from '../config';
+import { generateId } from './index';
 
 // Helper function for consistent conversion extraction from Meta actions array
 function getConversionsFromActions(actions: any[] | undefined): number {
@@ -431,8 +432,11 @@ export function calculateCampaignStatistics(adSets: any[]): CampaignStatistics {
   return stats;
 }
 
-// Helper function to execute a rule
-export async function executeRule(rule: any): Promise<any> {
+/** Execute a rule against its agent.
+ *  @param actor — 'auto' for scheduled runs; pass the signed-in user's id when
+ *    the user clicks Execute on the rule. The actor lands on every ActionLog
+ *    row produced by this run and drives the AUTO/MANUAL chip in /u/activity. */
+export async function executeRule(rule: any, actor: string = 'auto'): Promise<any> {
   // Get ad sets from agent
   const agent = await Agent.findOne({ id: rule.agent_id });
   if (!agent || agent.status !== 'ONLINE') {
@@ -487,7 +491,27 @@ export async function executeRule(rule: any): Promise<any> {
         });
         continue;
       }
-      
+
+      // Audit-feed write — automated rule runs surface in /u/activity as
+      // `Auto · R<rule_id>`. Best-effort; never blocks the rule from running.
+      try {
+        const verb: 'pause' | 'activate' = rule.action.type === 'PAUSE' ? 'pause' : 'activate';
+        await ActionLog.create({
+          id: generateId('act'),
+          user_id: rule.user_id,
+          agent_id: rule.agent_id,
+          campaign_id: rule.campaign_id,
+          ad_set_id: adSet.id,
+          source: `rule:${rule.id}`,
+          actor,
+          action_type: verb,
+          description: `${verb === 'pause' ? 'Paused' : 'Activated'} <b>${adSet.name}</b> — matched rule "${rule.rule_name}"`,
+          context: { rule_name: rule.rule_name, mode: rule.execution_mode },
+        });
+      } catch (logErr) {
+        console.error('ActionLog write failed (rule executor):', logErr);
+      }
+
       results.push({
         ad_set_id: adSet.id,
         ad_set_name: adSet.name,

@@ -14,4 +14,5 @@ export * from './CampaignConfig';
 export * from './Notification';
 export * from './CreativeAnalysis';
 export * from './ConceptCache';
+export * from './ActionLog';
 

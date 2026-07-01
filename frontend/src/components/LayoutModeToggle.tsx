@@ -1,32 +1,45 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useLayoutMode } from '../contexts/LayoutModeContext';
+import { useLayoutMode, landingPathFor, type LayoutMode } from '../contexts/LayoutModeContext';
 
 interface Props {
   /** `light` — horizontal pill for the complex topbar.
-   *  `dark`  — vertical stack for the simple 72px sidebar (where a
-   *  horizontal pill would overflow and get clipped). */
+   *  `dark`  — vertical stack for the simple 72px sidebar / universal sidebar
+   *  footer (where a horizontal pill would overflow or get clipped). */
   variant?: 'light' | 'dark';
   className?: string;
 }
 
-/** Pill toggle that flips between Simple (Dashboard) and Complex (Pro) layouts.
+interface ModeDef {
+  mode: LayoutMode;
+  /** Short label for the dark vertical pill (must fit ~56px wide). */
+  short: string;
+  /** Long label for the light horizontal pill. */
+  long: string;
+}
+
+const MODES: ModeDef[] = [
+  { mode: 'simple',    short: 'Dash',  long: 'Dashboard' },
+  { mode: 'complex',   short: 'Pro',   long: 'Pro' },
+  { mode: 'universal', short: 'Multi', long: 'Multi-account' },
+];
+
+/** Three-way toggle: Simple (Dashboard) · Complex (Pro) · Universal (Multi).
  *  Persists the choice to localStorage and navigates to the canonical entry
  *  point for the chosen mode. */
 const LayoutModeToggle: React.FC<Props> = ({ variant = 'light', className = '' }) => {
   const { mode, setMode } = useLayoutMode();
   const navigate = useNavigate();
 
-  const switchTo = (next: 'simple' | 'complex') => {
+  const switchTo = (next: LayoutMode) => {
     if (next === mode) return;
     setMode(next);
-    navigate(next === 'simple' ? '/today' : '/action-center');
+    navigate(landingPathFor(next));
   };
 
   const isDark = variant === 'dark';
 
   if (isDark) {
-    // 72px sidebar: stack vertically so both options stay readable.
     return (
       <div
         className={className}
@@ -42,37 +55,26 @@ const LayoutModeToggle: React.FC<Props> = ({ variant = 'light', className = '' }
         role="group"
         aria-label="Layout mode"
       >
-        <button
-          type="button"
-          onClick={() => switchTo('simple')}
-          aria-pressed={mode === 'simple'}
-          style={{
-            ...darkBtnBase,
-            ...(mode === 'simple'
-              ? { background: '#fff', color: '#111' }
-              : { color: 'rgba(255,255,255,0.55)' }),
-          }}
-        >
-          Dash
-        </button>
-        <button
-          type="button"
-          onClick={() => switchTo('complex')}
-          aria-pressed={mode === 'complex'}
-          style={{
-            ...darkBtnBase,
-            ...(mode === 'complex'
-              ? { background: '#fff', color: '#111' }
-              : { color: 'rgba(255,255,255,0.55)' }),
-          }}
-        >
-          Pro
-        </button>
+        {MODES.map(m => (
+          <button
+            key={m.mode}
+            type="button"
+            onClick={() => switchTo(m.mode)}
+            aria-pressed={mode === m.mode}
+            style={{
+              ...darkBtnBase,
+              ...(mode === m.mode
+                ? { background: '#fff', color: '#111' }
+                : { color: 'rgba(255,255,255,0.55)' }),
+            }}
+          >
+            {m.short}
+          </button>
+        ))}
       </div>
     );
   }
 
-  // Light variant: horizontal pill for the complex topbar.
   return (
     <div
       className={className}
@@ -87,28 +89,20 @@ const LayoutModeToggle: React.FC<Props> = ({ variant = 'light', className = '' }
       role="group"
       aria-label="Layout mode"
     >
-      <button
-        type="button"
-        onClick={() => switchTo('simple')}
-        aria-pressed={mode === 'simple'}
-        style={{
-          ...lightBtnBase,
-          ...(mode === 'simple' ? { background: '#111', color: '#fff' } : { color: '#888' }),
-        }}
-      >
-        Dashboard
-      </button>
-      <button
-        type="button"
-        onClick={() => switchTo('complex')}
-        aria-pressed={mode === 'complex'}
-        style={{
-          ...lightBtnBase,
-          ...(mode === 'complex' ? { background: '#111', color: '#fff' } : { color: '#888' }),
-        }}
-      >
-        Pro
-      </button>
+      {MODES.map(m => (
+        <button
+          key={m.mode}
+          type="button"
+          onClick={() => switchTo(m.mode)}
+          aria-pressed={mode === m.mode}
+          style={{
+            ...lightBtnBase,
+            ...(mode === m.mode ? { background: '#111', color: '#fff' } : { color: '#888' }),
+          }}
+        >
+          {m.long}
+        </button>
+      ))}
     </div>
   );
 };

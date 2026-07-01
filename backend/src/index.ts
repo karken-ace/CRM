@@ -18,6 +18,7 @@ import notificationRoutes from './routes/notifications';
 import cloneWinnerRoutes from './routes/clone-winner';
 import syncRoutes from './routes/sync';
 import aiChatRoutes from './routes/ai-chat';
+import portfolioRoutes from './routes/portfolio';
 import { startBackgroundTasks } from './tasks';
 
 const app: Express = express();
@@ -50,6 +51,7 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/clone-winner', cloneWinnerRoutes);
 app.use('/api/sync', syncRoutes);
 app.use('/api/ai-chat', aiChatRoutes);
+app.use('/api/portfolio', portfolioRoutes);
 app.use('/meta', metaRoutes);
 
 // Error handling middleware

@@ -1,253 +1,189 @@
-# CRM System - Implementation Status
+# AcesMaster CRM — Implementation Status
 
-## ✅ Completed Features
+Snapshot of what has shipped across the three services. See per-feature guides
+listed at the bottom for deeper detail.
 
-### 1. Core Infrastructure
-- ✅ Backend API (Express.js + TypeScript + MongoDB)
-- ✅ Frontend UI (React + TypeScript + Tailwind CSS)
-- ✅ Agent System (FastAPI + Python)
-- ✅ Authentication & Authorization (JWT)
-- ✅ User Management
-- ✅ Agent Health Monitoring
+## Core Infrastructure
+- Backend API: Express + TypeScript + Mongoose (port 8000)
+- Frontend: React + TypeScript + Vite + Tailwind (port 3000, light-only theme)
+- Agent: FastAPI + Python (port 9000), fetches Meta data every 5 minutes
+- JWT auth with access + refresh rotation, role-based access (USER, ADMIN)
+- Multi-tenant isolation via `crm_account_id` on every query
+- Agent heartbeat + status reporting (ONLINE / OFFLINE / DEGRADED)
 
-### 2. Meta Integration
-- ✅ Meta Marketing API Client
-- ✅ Campaign, Ad Set, and Ad Data Fetching
-- ✅ Hierarchical Data Structure
-- ✅ Performance Metrics Tracking
-- ✅ Real-time Data Synchronization
-- ✅ Ad Set Status Updates (Pause/Activate)
+## Meta Marketing API Integration
+- Server-side auth with `appsecret_proof` (HMAC-SHA256) on every request
+- Campaign, ad set, ad fetch + hierarchical storage
+- Real-time sync loop on the agent, plus on-demand resync via `/api/sync`
+- Ad set status changes (Pause / Activate) via Meta with audit trail
+- Pixel quality + event-match-quality reporting
+- Ad comment ingestion (used by sentiment analysis)
+- Cross-posted Reels recovery via authenticated preview-iframe extraction
+  with `video_id` matching (used by Clone Winner)
 
-### 3. Advanced Optimization System 🆕
-#### Research-Based Analysis
-- ✅ **Ad Fatigue Detection**: Frequency monitoring (optimal < 1.7)
-- ✅ **Budget Allocation Analysis**: 55/25/15 distribution strategy
-- ✅ **Scaling Recommendations**: Gradual 20% increases
-- ✅ **Learning Phase Monitoring**: 50 conversions/week threshold
-- ✅ **Creative Staleness Detection**: 7-14 day refresh cycles
-- ✅ **Audience Overlap Detection**: Auction competition analysis
-- ✅ **Time-Based Optimization**: Dayparting recommendations
+## Breakdown Analytics (Layer 3)
+- `/meta/breakdowns/age-gender/` — demographic split with computed metrics
+- `/meta/breakdowns/platform/` — Facebook vs Instagram vs Audience Network
+- `/meta/breakdowns/daily/` — daily series used by ActionCenter sparklines
+- `/meta/breakdowns/hourly/` — dayparting signal for the rule engine
+- `/meta/time-comparison/` — period-over-period delta for any metric
+- `/meta/pixel-quality` — event-match-quality + signal completeness
+- `agent/app/db_sync.py` — MongoDB sync layer for breakdown data
 
-#### Campaign Health Scoring
-- ✅ Real-time health score (0-100)
-- ✅ Status indicators (Excellent/Good/Needs Attention/Critical)
-- ✅ Prioritized insights (Critical/High/Medium/Low)
-- ✅ Impact estimation (savings + revenue)
-- ✅ Confidence scoring for recommendations
-- ✅ Category-based grouping
+## Optimization System (deterministic, no LLM)
+Three analyzers in `backend/src/utils/optimizationModules.ts`:
+- **BleedingBudgetDetector** — zero-conversion spend, CPA outliers, learning-phase traps
+- **CreativeFatigueDetector** — high frequency + declining CTR, weak hook rate, hold-rate issues
+- **ScalingOpportunitiesDetector** — budget-restricted winners, dayparting, platform arbitrage, lookalike expansion
 
-#### API Endpoints
-- ✅ `/api/campaign-insights/health` - Comprehensive health analysis
-- ✅ `/api/campaign-insights/quick-wins` - Top 5 actionable items
-- ✅ `/api/ad-set-rules/analyze` - Full campaign analysis with AI
+Each returns `OptimizationRecommendation` records with `priority`
+(CRITICAL / HIGH / MEDIUM / LOW / OPPORTUNITY), `detected_value`,
+`benchmark_value`, `estimated_savings`, `estimated_revenue_increase`,
+`confidence` (0–100), and `module`.
 
-### 4. Rule Engine
-- ✅ Advanced Filter System
-  - Basic operators (equals, greater_than, less_than, etc.)
-  - Regex operators
-  - Date/Time operators
-  - Statistical operators (above_average, percentile, trends)
-- ✅ Rule Actions (Pause/Activate)
-- ✅ Manual and Automatic Execution
-- ✅ Rule Preview and Testing
-- ✅ Campaign Statistics Engine
-- ✅ Rule History and Tracking
+Routes:
+- `POST /api/campaign-insights/health` — full health analysis
+- `POST /api/campaign-insights/quick-wins` — top 5 actionable items
+- `POST /api/ad-set-rules/analyze` — combined analysis + AI commentary
+- `POST /api/optimization-insights` — module-scoped runs
 
-### 5. AI-Powered Features
-- ✅ Natural Language Rule Generation (GPT-4)
-- ✅ Campaign Performance Analysis
-- ✅ Optimization Suggestions
-- ✅ AI Chatbot for Rule Creation
-- ✅ Research-based insights integration
+## Computed Metrics
+`backend/src/utils/computedMetrics.ts` derives metrics Meta does not return:
+Thumbstop Ratio, Hold Rate, Click-to-Landing Rate, Checkout Rate,
+Conversion Rate (denominator: `inline_link_clicks`, not raw `clicks`),
+CPA, ROAS, Engagement Rate.
 
-### 6. Enhanced Metrics & Signals
-- ✅ Frequency (ad fatigue indicator)
-- ✅ Reach Efficiency
-- ✅ Engagement Rate
-- ✅ Profit & Margin calculations
-- ✅ Value per Conversion
-- ✅ Video Performance Metrics
-- ✅ Quality Rankings (from Meta)
-- ✅ Engagement & Conversion Rate Rankings
-- ✅ Time-windowed metrics
+Conversion priority: `purchase` → `omni_purchase` → `lead` → `offsite_conversion`.
 
-### 7. Frontend UI
-- ✅ Dashboard with Agent Status
-- ✅ Agent Management
-- ✅ Campaign View (hierarchical)
-- ✅ Ad Set Management
-- ✅ Rules Management Interface
-- ✅ AI Rule Chatbot Interface
-- ✅ Campaign Health Dashboard 🆕
-- ✅ Optimization Insights Display 🆕
-- ✅ Dark Mode Support
-- ✅ Responsive Design
+## Rule Engine
+`backend/src/utils/ruleExecutor.ts` evaluates user-defined automation rules:
+- Comparison, regex, date/time, statistical (above_average, percentile),
+  and trend operators
+- PAUSE / ACTIVATE actions executed against Meta with confirmation gate
+- Manual and scheduled execution
+- Rule preview / dry-run before commit
+- History + audit log per rule run
 
-## 📊 Optimization System Features
+## AI Features
+`backend/src/utils/ai.ts`:
+- **AI Rule Chatbot** — OpenAI translates natural-language intent into a
+  structured rule definition; the rule engine remains deterministic
+- **Creative Analysis** — per-creative AI commentary surfaced in
+  `CreativeAnalysisPanel.tsx`
+- **AI Chat** (`backend/src/routes/ai-chat.ts`) — conversational layer over
+  the optimization recommendations; rendered in `AIChatPanel.tsx`
 
-### What It Does
-The system analyzes campaigns using proven Meta ads optimization strategies based on industry research. It provides:
+AI is **not** used for budget or pause/activate decisions.
 
-1. **Automatic Issue Detection**
-   - High frequency (ad fatigue)
-   - Suboptimal budget allocation
-   - Stuck learning phase
-   - Stale creatives
-   - Audience overlap
-   - Scaling opportunities
+## Clone Winner (two-step AI pipeline)
+- **Step 1** — Gemini 2.5 Flash watches a winning video ad and returns
+  structured analysis (transcript, storyboard, hook breakdown, marketing
+  psychology, format characteristics)
+- **Step 2** — Claude Sonnet generates 5 new video concepts using the
+  analysis as a blueprint
+- Gemini analysis stored permanently per `ad_id`; concepts cached per
+  `(ad_id, date_range)` for 30 days
+- Demo-mode fallback for when keys are unavailable; demo results are
+  **not** persisted to avoid poisoning the cache
+- Recovers gated MP4 source URLs (cross-posted Reels) via the agent's
+  preview-iframe extractor
+- Routes: backend `POST /api/clone-winner`; agent
+  `POST /meta/creatives/clone-analyze` and `/clone-analyze-local`
+- UI: `frontend/src/components/CloneWinnerPanel.tsx`
+- See [CLONE_WINNER_GUIDE.md](CLONE_WINNER_GUIDE.md) and `.claude/clone-winner.md`
 
-2. **Actionable Recommendations**
-   - Specific steps to fix issues
-   - Impact estimates (cost savings + revenue increase)
-   - Confidence levels for each recommendation
-   - Priority ranking
+## Sentiment Analysis
+`backend/src/utils/sentimentAnalysis.ts` runs keyword-cluster matching
+(not ML) across curated negative categories — scam, pricing, quality,
+service, delivery. Returns per-ad sentiment scores from −100 to +100.
 
-3. **Expected Results** (Based on Research)
-   - **15-20%** cost reduction from frequency optimization
-   - **12-15%** savings from audience overlap elimination
-   - **30-40%** revenue increase from smart budget reallocation
-   - **20-50%** revenue boost from scaling winners
-   - **Overall ROI improvement: 50-100%**
+## Frontend
 
-### How to Use
+### Dual-mode shell
+Two persisted UI modes via `LayoutModeContext` (localStorage,
+cross-tab synced):
+- **Simple mode** — compact 72px sidebar, dashboard-style pages for
+  end users; lives at `/today`, `/your-ads`, `/make-more`, `/creatives`
+- **Complex mode** — original dense Layout with grouped sidebar and
+  the full page set for power users
 
-#### 1. Check Campaign Health
-Navigate to Agent Details → "Campaign Health" tab → Select a campaign
+Path-based auto-switch: legacy routes always render in the complex shell
+even when the user prefers simple. See
+[DUAL_MODE_UI_GUIDE.md](DUAL_MODE_UI_GUIDE.md).
 
-You'll see:
-- Health score (0-100)
-- Status indicator
-- Potential monthly savings
-- Potential revenue increase
-- Prioritized insights by category
+### Pages
+Complex shell: `ActionCenter`, `Performance`, `Campaigns`, `AdSets`,
+`Ads`, `Audiences`, `Agents`, `AgentDetails`, `Users`, `PixelEvents`,
+`Dashboard`, `TopCreatives`.
 
-#### 2. Review Insights
-Insights are grouped by category:
-- 🎨 Creative Fatigue
-- 💰 Budget Allocation
-- 📈 Scaling
-- 🎯 Learning Phase
-- 🔄 Creative Refresh
-- 👥 Audience Overlap
-- ⏰ Ad Scheduling
+Simple shell (`frontend/src/pages/simple/`): `SimpleToday`,
+`SimpleYourAds`, `SimpleMakeMore`, `SimpleTopCreatives`.
 
-Each insight includes:
-- Priority level
-- Description
-- Impact explanation
-- Specific recommendation
-- Estimated savings/revenue
-- Confidence percentage
+### ActionCenter (complex-mode dashboard)
+Five sections, all data-driven:
+1. **Your Numbers** — True Profit, ROAS, CPA, CTR, Pacing with real
+   sparklines from the daily breakdown API
+2. **Account Status** — six health cards derived from campaign + pixel
+   state (learning phase count, policy status, pixel health)
+3. **Funnel + Creatives** — drop-off funnel from campaign actions, top
+   ads with ROAS / hook rate / fatigue status
+4. **Actions Needed** — expandable action cards from optimization
+   recommendations with severity + action options
+5. **Audiences & Data Quality** — ad set audiences with ROAS,
+   age/gender breakdown, pixel event quality
 
-#### 3. Take Action
-- Click any insight for detailed view
-- Create automated rules for recurring issues
-- Implement recommendations manually
-- Track improvements over time
+Creative status: **Strong** (ROAS > 2.5×, freq < 3), **New** (< 3 days),
+**Fading** (freq > 3), **Kill it** (ROAS < 1.5×, freq > 4).
 
-#### 4. Monitor Results
-- Daily health score checks
-- Weekly optimization reviews
-- Monthly comprehensive analysis
+### Shared contexts
+- `AgentContext` — selected agent across topbar and pages
+- `DateRangeContext` — `today | yesterday | last_7d | last_30d | this_month`
+- `LayoutModeContext` — simple / complex preference
 
-## 🎯 Business Impact
+### Topbar + AI Chat
+Frosted-glass topbar with date-range pills (center), sync status + user
+pill (right). `AIChatPanel.tsx` slides in from the right (380px) with
+suggested prompts and streamed responses sourced from the optimization
+analysis API.
 
-### Cost Reduction Strategies
-1. **Pause High-Frequency Ad Sets**: Save 15-20% by preventing ad fatigue
-2. **Eliminate Audience Overlap**: Save 12-15% by reducing self-competition
-3. **Optimize Ad Scheduling**: Save 10-15% with dayparting
-4. **Exit Learning Phase Faster**: Save 15-20% with proper optimization
+### Theme
+Light-only. Fonts: DM Sans (body), Syne (display). Colors: `bg`
+(#F7F7F5), `text-primary` (#1A1A18), `critical` (#D63030), `warning`
+(#C47B00), `scale` (#1A7A4A), `info` (#1A5FA0), `accent` (#3B5BDB).
 
-### Revenue Increase Strategies
-1. **Reallocate to Winners**: Gain 30-40% by funding proven performers
-2. **Scale Successful Campaigns**: Gain 20-50% with gradual scaling
-3. **Refresh Creatives**: Gain 20-30% with A/B testing
-4. **Improve Targeting**: Gain 15-25% with audience refinement
-
-## 📚 Documentation
-
-- **CAMPAIGN_OPTIMIZATION_GUIDE.md**: Detailed guide on optimization strategies
-- **AI_RULE_SYSTEM.md**: Rule engine documentation
-- **MIGRATION_GUIDE.md**: System setup instructions
-
-## 🔄 System Architecture
+## System Architecture
 
 ```
-┌─────────────┐         ┌──────────────┐         ┌─────────────┐
-│   Frontend  │◄───────►│   Backend    │◄───────►│   Agent     │
-│   (React)   │   API   │  (Express)   │   API   │  (FastAPI)  │
-└─────────────┘         └──────────────┘         └─────────────┘
-                               │                         │
-                               ▼                         ▼
-                        ┌──────────────┐         ┌─────────────┐
-                        │   MongoDB    │         │  Meta API   │
-                        │  (Database)  │         │  (Facebook) │
-                        └──────────────┘         └─────────────┘
+┌───────────────┐       ┌──────────────┐       ┌──────────────┐
+│   Frontend    │◄─────►│   Backend    │◄─────►│    Agent     │
+│  React+Vite   │  /api │   Express    │ /meta │   FastAPI    │
+└───────────────┘       └──────┬───────┘       └──────┬───────┘
+                               │                       │
+                               ▼                       ▼
+                       ┌──────────────┐       ┌──────────────┐
+                       │   MongoDB    │       │   Meta API   │
+                       └──────────────┘       └──────────────┘
                                │
-                               ▼
-                        ┌──────────────┐
-                        │   OpenAI     │
-                        │   (GPT-4)    │
-                        └──────────────┘
+                ┌──────────────┼──────────────┐
+                ▼              ▼              ▼
+           ┌─────────┐    ┌─────────┐    ┌──────────┐
+           │ OpenAI  │    │ Claude  │    │  Gemini  │
+           │ (rules, │    │(concept │    │  (video  │
+           │  chat)  │    │  gen)   │    │ analysis)│
+           └─────────┘    └─────────┘    └──────────┘
 ```
 
-## 🚀 Next Steps (Optional Enhancements)
+## Documentation Index
 
-### Advanced Analytics
-- [ ] Historical trend analysis (week-over-week, month-over-month)
-- [ ] Predictive analytics (forecast performance)
-- [ ] Automated A/B test creation
-- [ ] Creative performance scoring
-
-### Automation
-- [ ] Scheduled health checks (daily/weekly)
-- [ ] Email alerts for critical issues
-- [ ] Auto-pause for high-frequency ad sets
-- [ ] Auto-scale for high-performers
-
-### Integration
-- [ ] Slack/Discord notifications
-- [ ] Google Sheets export
-- [ ] Custom reporting templates
-- [ ] Multi-account portfolio view
-
-### Advanced Features
-- [ ] Competitor analysis
-- [ ] Seasonal trend detection
-- [ ] Budget forecasting
-- [ ] ROI prediction models
-
-## 💡 Usage Tips
-
-1. **Daily**: Check health scores, address critical issues
-2. **Weekly**: Review budget allocation, scale winners, refresh stale creatives
-3. **Monthly**: Comprehensive audit, optimize targeting, test new strategies
-
-## 🎓 Learning Resources
-
-The system is built on proven strategies from:
-- Meta Business Suite best practices
-- Industry research (2024)
-- Performance marketing studies
-- Campaign optimization case studies
-
-All recommendations are backed by research showing:
-- Specific percentage improvements
-- Industry benchmarks
-- Success metrics
-- Implementation guidelines
-
-## 📞 Support
-
-For questions about:
-- **Setup**: See MIGRATION_GUIDE.md
-- **Optimization**: See CAMPAIGN_OPTIMIZATION_GUIDE.md
-- **Rules**: See AI_RULE_SYSTEM.md
-- **API**: Check backend/src/routes/ for endpoint documentation
-
----
-
-**System Version**: 2.0
-**Last Updated**: December 2024
-**Status**: Production Ready ✅
-
+- [AI_RULE_SYSTEM.md](AI_RULE_SYSTEM.md) — natural-language → structured rule pipeline
+- [CAMPAIGN_OPTIMIZATION_GUIDE.md](CAMPAIGN_OPTIMIZATION_GUIDE.md) — conversion-rate optimization strategies
+- [CONVERSION_RATE_OPTIMIZATION_UPDATE.md](CONVERSION_RATE_OPTIMIZATION_UPDATE.md) — CRO refactor notes
+- [CLONE_WINNER_GUIDE.md](CLONE_WINNER_GUIDE.md) — Gemini → Claude creative cloning pipeline
+- [DUAL_MODE_UI_GUIDE.md](DUAL_MODE_UI_GUIDE.md) — simple vs complex shell, persistence, routing
+- [MIGRATION_GUIDE.md](MIGRATION_GUIDE.md) — initial setup across all three services
+- [MODULE_IMPLEMENTATION_GUIDE.md](MODULE_IMPLEMENTATION_GUIDE.md) — optimization module internals
+- [OPTIMIZATION_RESEARCH_SUMMARY.md](OPTIMIZATION_RESEARCH_SUMMARY.md) — research backing the analyzers
+- [QUICK_START_OPTIMIZATION.md](QUICK_START_OPTIMIZATION.md) — first-run optimization walkthrough
+- [UNIFIED_DASHBOARD_GUIDE.md](UNIFIED_DASHBOARD_GUIDE.md) — current dashboard architecture
+- [UNIVERSAL_DASHBOARD_PLAN.md](UNIVERSAL_DASHBOARD_PLAN.md) — **planned** third shell for multi-account orchestration + per-account agent VPS isolation
+- [IMPLEMENTATION_COMPLETE.md](IMPLEMENTATION_COMPLETE.md) — feature-level acceptance notes

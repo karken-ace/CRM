@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ACE · Universal Ad Dashboard (Prototype)</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1d212b; --line:#2a2f3a;
+    --txt:#e8ebf0; --muted:#9aa3b2; --faint:#6b7382;
+    --accent:#5b8cff; --accent2:#3a63d8;
+    --green:#27c093; --green-bg:#10231d;
+    --amber:#f5b942; --amber-bg:#241f10;
+    --red:#ff5d6c; --red-bg:#2a1318;
+    --radius:12px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--txt);font-size:14px;line-height:1.45}
+  button{font-family:inherit;cursor:pointer}
+  .app{display:flex;min-height:100vh}
+
+  /* ---- Sidebar ---- */
+  .side{width:212px;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
+  .brand{display:flex;align-items:center;gap:10px;padding:18px 18px 14px}
+  .logo{width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,var(--accent),#9b6bff);display:flex;align-items:center;justify-content:center;font-weight:800;color:#fff}
+  .brand b{font-size:15px;letter-spacing:.3px}
+  .brand span{display:block;font-size:11px;color:var(--faint);font-weight:500}
+  .nav{padding:8px}
+  .nav a{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;color:var(--muted);text-decoration:none;font-weight:500;margin-bottom:2px;position:relative}
+  .nav a:hover{background:var(--panel2);color:var(--txt)}
+  .nav a.active{background:var(--accent2);color:#fff}
+  .nav .ico{width:18px;text-align:center;font-size:15px}
+  .nav .badge{margin-left:auto;background:var(--red);color:#fff;font-size:11px;font-weight:700;border-radius:20px;padding:1px 7px}
+  .side-foot{margin-top:auto;padding:14px 18px;border-top:1px solid var(--line);font-size:12px;color:var(--faint)}
+
+  /* ---- Main ---- */
+  .main{flex:1;min-width:0;display:flex;flex-direction:column}
+  .topbar{display:flex;align-items:center;gap:16px;padding:16px 26px;border-bottom:1px solid var(--line);background:rgba(23,26,33,.6);position:sticky;top:0;z-index:5;backdrop-filter:blur(8px)}
+  .topbar h1{font-size:18px;font-weight:650}
+  .topbar .sub{font-size:12px;color:var(--faint)}
+  .spacer{flex:1}
+  .acct-filter{background:var(--panel2);border:1px solid var(--line);color:var(--txt);padding:8px 12px;border-radius:8px;font-size:13px}
+  .scope-tag{font-size:12px;font-weight:700;padding:3px 11px;border-radius:7px;background:#152033;color:#8fb6ff;border:1px solid #2a3b5c;white-space:nowrap}
+  .pill{font-size:12px;padding:5px 10px;border-radius:20px;background:var(--panel2);border:1px solid var(--line);color:var(--muted)}
+  .pill .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:6px}
+
+  .content{padding:24px 26px;max-width:1280px}
+  .view{display:none}
+  .view.active{display:block}
+
+  /* ---- KPI cards ---- */
+  .kpis{display:grid;grid-template-columns:repeat(7,1fr);gap:12px;margin-bottom:24px}
+  .kpi{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px}
+  .kpi.hero{border-color:#1f4a3c;background:linear-gradient(180deg,var(--panel),#10231d)}
+  .kpi .label{font-size:11px;color:var(--faint);font-weight:600;line-height:1.3;min-height:28px}
+  .kpi .val{font-size:21px;font-weight:700;margin-top:4px;letter-spacing:-.3px}
+  .kpi .delta{font-size:11px;font-weight:600;margin-top:4px}
+  .up{color:var(--green)} .down{color:var(--red)} .flat{color:var(--faint)}
+  .period-bar{display:flex;align-items:center;gap:10px;margin-bottom:16px}
+  .period-bar .flabel{font-size:12px;color:var(--faint);font-weight:600}
+  .period-note{font-size:12px;color:var(--faint);margin-left:4px}
+  @media(max-width:1300px){.kpis{grid-template-columns:repeat(4,1fr)}}
+  @media(max-width:760px){.kpis{grid-template-columns:repeat(2,1fr)}}
+
+  .section-head{display:flex;align-items:center;gap:10px;margin:6px 0 14px}
+  .section-head h2{font-size:15px;font-weight:650}
+  .section-head .count{background:var(--panel2);border:1px solid var(--line);color:var(--muted);font-size:12px;padding:1px 9px;border-radius:20px}
+  .section-head .hint{font-size:12px;color:var(--faint);margin-left:auto}
+
+  /* ---- Action queue ---- */
+  .queue{display:flex;flex-direction:column;gap:10px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;display:flex;align-items:center;gap:16px;transition:opacity .25s,transform .25s}
+  .card.removing{opacity:0;transform:translateX(20px)}
+  .sev{width:4px;align-self:stretch;border-radius:4px;flex:none}
+  .sev.high{background:var(--red)} .sev.med{background:var(--amber)} .sev.low{background:var(--accent)}
+  .card .body{flex:1;min-width:0}
+  .card .meta{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--faint);margin-bottom:3px;flex-wrap:wrap}
+  .acct-tag{background:var(--panel2);border:1px solid var(--line);padding:1px 8px;border-radius:6px;color:var(--muted);font-weight:600}
+  .card .title{font-weight:600;font-size:14px}
+  .card .desc{font-size:13px;color:var(--muted);margin-top:2px}
+  .stake{text-align:right;flex:none;min-width:96px}
+  .stake .n{font-weight:700;font-size:15px}
+  .stake .l{font-size:11px;color:var(--faint)}
+  .roas-chip{font-weight:700;padding:1px 7px;border-radius:6px;font-size:12px}
+  .roas-good{color:var(--green);background:var(--green-bg)}
+  .roas-warn{color:var(--amber);background:var(--amber-bg)}
+  .roas-bad{color:var(--red);background:var(--red-bg)}
+  .actions{display:flex;gap:7px;flex:none}
+  .btn{border:1px solid var(--line);background:var(--panel2);color:var(--txt);padding:7px 12px;border-radius:8px;font-size:12px;font-weight:600;white-space:nowrap}
+  .btn:hover{border-color:var(--accent)}
+  .btn.danger{background:var(--red-bg);border-color:#5a2730;color:#ff909a}
+  .btn.danger:hover{background:var(--red);color:#fff;border-color:var(--red)}
+  .btn.primary{background:var(--accent2);border-color:var(--accent2);color:#fff}
+  .btn.primary:hover{background:var(--accent)}
+  .btn.ghost{background:transparent}
+
+  /* ---- Tables ---- */
+  table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+  th{text-align:left;font-size:12px;color:var(--faint);font-weight:600;padding:12px 14px;border-bottom:1px solid var(--line);background:var(--panel2)}
+  td{padding:12px 14px;border-bottom:1px solid var(--line);font-size:13px}
+  tr:last-child td{border-bottom:none}
+  tr.row:hover td{background:var(--panel2)}
+  .status-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px}
+  .s-green{background:var(--green)} .s-amber{background:var(--amber)} .s-red{background:var(--red)}
+  .bar{height:6px;background:var(--panel2);border-radius:4px;overflow:hidden;width:90px;display:inline-block;vertical-align:middle}
+  .bar i{display:block;height:100%;border-radius:4px}
+  .mini-link{color:var(--accent);text-decoration:none;font-weight:600}
+  .mini-link:hover{text-decoration:underline}
+
+  /* ---- Rules ---- */
+  .rules{display:flex;flex-direction:column;gap:12px}
+  .rule{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px;display:flex;align-items:center;gap:16px}
+  .rule .logic{flex:1}
+  .rule .logic .name{font-weight:650;margin-bottom:4px}
+  .rule .logic .cond{font-size:13px;color:var(--muted);font-family:ui-monospace,Menlo,monospace}
+  .rule .stats{font-size:12px;color:var(--faint);text-align:right;min-width:130px}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .seg button{background:var(--panel2);border:none;color:var(--muted);padding:7px 12px;font-size:12px;font-weight:600}
+  .seg button.on{background:var(--accent2);color:#fff}
+  .seg button.on.auto{background:var(--red)}
+  .toggle{width:42px;height:24px;border-radius:20px;background:var(--panel2);border:1px solid var(--line);position:relative;flex:none}
+  .toggle i{position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:var(--faint);transition:.2s}
+  .toggle.on{background:var(--green-bg);border-color:var(--green)}
+  .toggle.on i{left:20px;background:var(--green)}
+
+  /* ---- Rule builder ---- */
+  .builder{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--accent2);border-radius:var(--radius);padding:16px 18px;margin-bottom:18px}
+  .builder-title{font-size:12px;color:var(--accent);font-weight:700;text-transform:uppercase;letter-spacing:.5px;margin-bottom:12px}
+  .builder-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:14px}
+  .builder-line .kw{color:var(--muted)}
+  .bsel{background:var(--bg);border:1px solid var(--line);color:var(--txt);padding:7px 9px;border-radius:7px;font-size:13px;font-weight:600}
+  .bsel.sm{padding:7px 6px;font-weight:700}
+  .binp{background:var(--bg);border:1px solid var(--line);color:var(--txt);padding:7px 9px;border-radius:7px;font-size:13px;font-weight:700;width:64px;text-align:center}
+  .binp.xs{width:42px}
+  .builder-preview{margin-top:12px;font-size:13px;color:var(--muted);font-family:ui-monospace,Menlo,monospace;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 12px;display:none}
+  .builder-preview.show{display:block}
+  .builder-preview b{color:var(--green)}
+
+  /* scope chip on each rule */
+  .scope-chip{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;padding:2px 9px;border-radius:6px;margin-bottom:6px}
+  .sc-all{background:var(--panel2);color:var(--muted);border:1px solid var(--line)}
+  .sc-account{background:#152033;color:#8fb6ff;border:1px solid #2a3b5c}
+  .sc-campaign{background:#1d1830;color:#b89bff;border:1px solid #3a2f5c}
+  .sc-adset{background:#10231d;color:#5fd6b0;border:1px solid #1f4a3c}
+  .rule .del{color:var(--faint);font-size:18px;background:none;border:none;padding:0 4px}
+  .rule .del:hover{color:var(--red)}
+  .rule.new-rule{animation:flash .9s ease}
+  @keyframes flash{0%{border-color:var(--accent);box-shadow:0 0 0 3px rgba(91,140,255,.25)}100%{border-color:var(--line);box-shadow:none}}
+
+  /* ---- Activity ---- */
+  .filter-bar{display:flex;align-items:center;gap:9px;margin-bottom:14px;flex-wrap:wrap}
+  .filter-bar .flabel{font-size:12px;color:var(--faint);font-weight:600}
+  .feed{display:flex;flex-direction:column;gap:2px}
+  .feed .date-group{font-size:11px;font-weight:700;color:var(--faint);text-transform:uppercase;letter-spacing:.5px;padding:14px 14px 6px}
+  .ev{display:flex;gap:12px;padding:11px 14px;border-bottom:1px solid var(--line)}
+  .ev:hover{background:var(--panel)}
+  .ev .when{color:var(--faint);font-size:12px;min-width:78px;white-space:nowrap}
+  .ev .who{font-size:12px;color:var(--accent);min-width:90px}
+  .ev .what{flex:1;font-size:13px}
+  .tag{font-size:11px;font-weight:700;padding:1px 7px;border-radius:5px}
+  .tag.auto{background:var(--red-bg);color:#ff909a}
+  .tag.manual{background:var(--panel2);color:var(--muted)}
+
+  .empty{text-align:center;color:var(--faint);padding:40px;border:1px dashed var(--line);border-radius:var(--radius)}
+  .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(80px);background:var(--panel2);border:1px solid var(--accent);color:var(--txt);padding:12px 20px;border-radius:10px;font-size:13px;font-weight:600;opacity:0;transition:.3s;z-index:50;box-shadow:0 10px 40px rgba(0,0,0,.5)}
+  .toast.show{transform:translateX(-50%) translateY(0);opacity:1}
+  .banner{background:var(--panel2);border:1px solid var(--line);border-left:3px solid var(--amber);border-radius:8px;padding:11px 14px;font-size:12.5px;color:var(--muted);margin-bottom:18px}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Sidebar -->
+  <aside class="side">
+    <div class="brand">
+      <div class="logo">A</div>
+      <div><b>ACE</b><span>Universal Ad Ops</span></div>
+    </div>
+    <nav class="nav" id="nav">
+      <a data-view="today" class="active"><span class="ico">⚡</span>Today<span class="badge" id="navCount">7</span></a>
+      <a data-view="accounts"><span class="ico">▦</span>Accounts</a>
+      <a data-view="rules"><span class="ico">⚙</span>Rules</a>
+      <a data-view="activity"><span class="ico">↻</span>Activity</a>
+    </nav>
+    <div class="side-foot">
+      Prototype · sample data<br>14 accounts · Meta
+    </div>
+  </aside>
+
+  <!-- Main -->
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <h1 id="viewTitle">Needs attention today</h1>
+          <span class="scope-tag" id="viewScope">All accounts (14) · all campaigns</span>
+        </div>
+        <div class="sub" id="viewSub">Ranked across all accounts by money at risk</div>
+      </div>
+      <div class="spacer"></div>
+      <span class="pill"><span class="dot"></span>Synced 4 min ago</span>
+      <select class="acct-filter" id="acctFilter">
+        <option value="all">All accounts (14)</option>
+      </select>
+    </header>
+
+    <div class="content">
+      <!-- ============ TODAY ============ -->
+      <section class="view active" id="view-today">
+        <div class="period-bar">
+          <span class="flabel">Period</span>
+          <div class="seg" id="periodSeg">
+            <button data-p="today" class="on">Today</button>
+            <button data-p="yesterday">Yesterday</button>
+            <button data-p="7d">Last 7 days</button>
+            <button data-p="30d">Last 30 days</button>
+          </div>
+          <span class="period-note" id="periodNote">vs previous period</span>
+        </div>
+        <div class="kpis" id="kpis"></div>
+
+        <div class="banner">
+          <b>How this works:</b> every row is something a human should look at, ranked by spend at risk. Actions here are manual. Anything your <b>Rules</b> would auto-handle is labelled. Pausing sets ads to <i>paused</i> in Meta — nothing is deleted.
+        </div>
+
+        <div class="section-head">
+          <h2>Action queue</h2><span class="count" id="queueCount">7</span>
+          <span class="hint">Sorted by money at risk · ROAS target 3.0×</span>
+        </div>
+        <div class="queue" id="queue"></div>
+      </section>
+
+      <!-- ============ ACCOUNTS ============ -->
+      <section class="view" id="view-accounts">
+        <div class="section-head">
+          <h2>All accounts</h2><span class="count">14</span>
+          <span class="hint">Each managed to its own ROAS target · click to drill in</span>
+        </div>
+        <table>
+          <thead><tr>
+            <th>Account</th><th>Status</th><th>Spend (7d)</th><th>Revenue (7d)</th>
+            <th>ROAS</th><th>vs target</th><th>Flags</th><th></th>
+          </tr></thead>
+          <tbody id="acctBody"></tbody>
+        </table>
+      </section>
+
+      <!-- ============ RULES ============ -->
+      <section class="view" id="view-rules">
+        <div class="section-head">
+          <h2>Automation rules</h2><span class="count" id="ruleCount">5</span>
+          <span class="hint">Start in <b>Alert</b> · graduate to <b>Auto</b> once trusted</span>
+        </div>
+        <div class="banner">
+          <b>Safety floors apply to every rule:</b> minimum €150 spend and 4 days of data before a rule can fire, attribution window respected, and auto-actions <b>pause</b> (never delete). This prevents killing winners on noise or during the learning phase.
+        </div>
+
+        <!-- One-line builder -->
+        <div class="builder">
+          <div class="builder-title">New rule — reads like a sentence</div>
+          <div class="builder-line">
+            <span class="kw">On</span>
+            <select id="b-level" class="bsel" onchange="onLevel()">
+              <option value="all">all accounts</option>
+              <option value="account">a specific account</option>
+              <option value="campaign">a specific campaign</option>
+              <option value="adset" selected>a specific ad set</option>
+            </select>
+            <select id="b-target" class="bsel"></select>
+            <span class="kw">, if</span>
+            <select id="b-m1" class="bsel"><option value="spend">spend</option><option value="roas">ROAS</option><option value="cpr">CPR</option><option value="frequency">frequency</option></select>
+            <select id="b-op1" class="bsel sm"><option>&gt;</option><option>&lt;</option></select>
+            <input id="b-v1" class="binp" value="300">
+            <span class="kw">and</span>
+            <select id="b-m2" class="bsel"><option value="roas" selected>ROAS</option><option value="cpr">CPR</option><option value="frequency">frequency</option><option value="none">— (none)</option></select>
+            <select id="b-op2" class="bsel sm"><option selected>&lt;</option><option>&gt;</option></select>
+            <input id="b-v2" class="binp" value="2.0">
+            <span class="kw">for</span>
+            <input id="b-days" class="binp xs" value="4"><span class="kw">days, then</span>
+            <select id="b-action" class="bsel"><option value="pause_creative">pause the creative</option><option value="pause_adset">pause the ad set</option><option value="alert">alert me only</option></select>
+            <button class="btn primary" onclick="addRule()">+ Add rule</button>
+          </div>
+          <div class="builder-preview" id="b-preview"></div>
+        </div>
+
+        <div class="rules" id="rules"></div>
+      </section>
+
+      <!-- ============ ACTIVITY ============ -->
+      <section class="view" id="view-activity">
+        <div class="section-head">
+          <h2>Activity log</h2>
+          <span class="hint" id="feedCount">Every action — manual and automated — is logged for client reporting</span>
+        </div>
+        <div class="filter-bar">
+          <span class="flabel">Date</span>
+          <select class="acct-filter" id="fDate" onchange="renderFeed()">
+            <option value="all">Any time</option>
+            <option value="0">Today</option>
+            <option value="1">Yesterday</option>
+            <option value="7">Last 7 days</option>
+          </select>
+          <span class="flabel">Campaign</span>
+          <select class="acct-filter" id="fCamp" onchange="renderFeed()">
+            <option value="all">All campaigns</option>
+          </select>
+          <span class="flabel">Type</span>
+          <select class="acct-filter" id="fType" onchange="renderFeed()">
+            <option value="all">All actions</option>
+            <option value="auto">Automated only</option>
+            <option value="manual">Manual only</option>
+          </select>
+          <button class="btn ghost" onclick="clearFeedFilters()" style="margin-left:auto">Clear</button>
+        </div>
+        <div class="feed" id="feed"></div>
+      </section>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+/* ---------------- Sample data ---------------- */
+const accounts = [
+  {id:"BELLA",  name:"Bella Trattoria",     status:"green", spend:8420, rev:31100, target:3.0},
+  {id:"NORDIC", name:"Nordic Kitchen",      status:"amber", spend:12600,rev:34020, target:3.2},
+  {id:"COASTAL",name:"Coastal Burger Co",   status:"red",   spend:9900, rev:18810, target:3.5},
+  {id:"SAKURA", name:"Sakura Sushi",        status:"green", spend:6100, rev:21960, target:2.8},
+  {id:"OLIVE",  name:"Olive & Vine",        status:"amber", spend:7300, rev:19710, target:3.0},
+  {id:"FUEGO",  name:"Fuego Tacos",         status:"green", spend:5400, rev:18900, target:3.0},
+  {id:"PRIME",  name:"Prime Steakhouse",    status:"red",   spend:14200,rev:28400, target:3.4},
+  {id:"GREENS", name:"Daily Greens",        status:"green", spend:4200, rev:15540, target:2.8},
+  {id:"DOUGH",  name:"Dough Bros Pizza",    status:"amber", spend:6800, rev:18360, target:3.0},
+  {id:"SPICE",  name:"Spice Route",         status:"green", spend:5900, rev:20650, target:3.0},
+  {id:"HARBOR", name:"Harbor Seafood",      status:"green", spend:7700, rev:26180, target:3.2},
+  {id:"BREW",   name:"Brew & Bean",         status:"amber", spend:3600, rev:9720,  target:3.0},
+  {id:"VERDE",  name:"Casa Verde",          status:"green", spend:5100, rev:17850, target:2.9},
+  {id:"EMBER",  name:"Ember Grill",         status:"red",   spend:8800, rev:16720, target:3.3},
+];
+
+let queue = [
+  {id:1, sev:"high", acct:"PRIME",  unit:"Ad · Retarget_V3_Carousel",  roas:1.42, issue:"ROAS 1.42× — well below 3.4× target, 9 days running", stake:1280, type:"kill"},
+  {id:2, sev:"high", acct:"COASTAL",unit:"Ad set · Lookalike_2% Cold",  roas:1.61, issue:"Spend up 38% today, ROAS still under target", stake:980,  type:"budget"},
+  {id:3, sev:"high", acct:"EMBER",  unit:"Ad · Promo_Reel_15s",          roas:1.78, issue:"Frequency 4.8 — creative fatigue, CPR climbing", stake:760,  type:"kill"},
+  {id:4, sev:"med",  acct:"NORDIC", unit:"Ad set · Broad_Prospecting",   roas:2.41, issue:"Below 3.2× target but still in learning phase", stake:540,  type:"watch"},
+  {id:5, sev:"med",  acct:"OLIVE",  unit:"Ad · Static_Menu_A",           roas:2.55, issue:"Underperforming vs portfolio median (3.1×)", stake:430,  type:"kill"},
+  {id:6, sev:"med",  acct:"DOUGH",  unit:"Campaign · Weekend_Push",      roas:2.7,  issue:"Budget 80% spent by midday — may cap early", stake:330,  type:"budget"},
+  {id:7, sev:"low",  acct:"BREW",   unit:"Ad · Loyalty_Signup",          roas:2.9,  issue:"Just under 3.0× target, trending down 3 days", stake:210,  type:"watch"},
+];
+
+// Campaigns & ad sets per account — used to scope rules to a specific target
+const campaigns = [
+  {id:"PRIME-RT",   acct:"PRIME",   name:"Retargeting"},
+  {id:"PRIME-PR",   acct:"PRIME",   name:"Prospecting"},
+  {id:"COASTAL-LAL",acct:"COASTAL", name:"Lookalike Scale"},
+  {id:"EMBER-PROMO",acct:"EMBER",   name:"Weekend Promo"},
+  {id:"NORDIC-BR",  acct:"NORDIC",  name:"Broad Prospecting"},
+  {id:"DOUGH-WK",   acct:"DOUGH",   name:"Weekend Push"},
+];
+const adsets = [
+  {id:"PRIME-RT-1",   camp:"PRIME-RT",   acct:"PRIME",  name:"Retarget_V3_Carousel"},
+  {id:"PRIME-PR-1",   camp:"PRIME-PR",   acct:"PRIME",  name:"Cold_Interest_Stack"},
+  {id:"COASTAL-LAL-1",camp:"COASTAL-LAL",acct:"COASTAL",name:"Lookalike_2% Cold"},
+  {id:"EMBER-PROMO-1",camp:"EMBER-PROMO",acct:"EMBER",  name:"Promo_Reel_15s"},
+  {id:"NORDIC-BR-1",  camp:"NORDIC-BR",  acct:"NORDIC", name:"Broad_Prospecting"},
+  {id:"DOUGH-WK-1",   camp:"DOUGH-WK",   acct:"DOUGH",  name:"Weekend_Push"},
+];
+
+// scope: {level:'all'|'account'|'campaign'|'adset', id:<targetId|null>}
+let rules = [
+  {id:1, name:"Kill chronic underperformers", scope:{level:"all",id:null},
+   metric1:"spend",op1:">",val1:250, metric2:"roas",op2:"<",val2:1.5, days:7, action:"pause_creative", mode:"auto",  fired:"3 ads paused this week"},
+  {id:2, name:"Fatigue guard", scope:{level:"account",id:"EMBER"},
+   metric1:"frequency",op1:">",val1:4.5, metric2:"roas",op2:"<",val2:2.0, days:3, action:"pause_creative", mode:"alert", fired:"5 alerts this week"},
+  {id:3, name:"Budget runaway", scope:{level:"campaign",id:"COASTAL-LAL"},
+   metric1:"spend",op1:">",val1:1000, metric2:"roas",op2:"<",val2:3.5, days:1, action:"alert", mode:"alert", fired:"2 alerts today"},
+  {id:4, name:"Retarget guardrail", scope:{level:"adset",id:"PRIME-RT-1"},
+   metric1:"spend",op1:">",val1:300, metric2:"roas",op2:"<",val2:2.0, days:4, action:"pause_creative", mode:"alert", fired:"flagged today"},
+];
+
+// day: 0=today, 1=yesterday, etc · acct/camp used for filtering
+let feed = [
+  {day:0, when:"09:41", who:"Auto · R1", acct:"PRIME",   camp:"PRIME-RT",    what:"Paused <b>Prime · Old_Promo_Static</b> — ROAS 1.31× over 7d", tag:"auto"},
+  {day:0, when:"09:12", who:"You",       acct:"SAKURA",  camp:null,          what:"Raised budget on <b>Sakura · Lookalike_1%</b> +€40/day", tag:"manual"},
+  {day:0, when:"08:58", who:"Auto · R3", acct:"COASTAL", camp:"COASTAL-LAL", what:"Flagged <b>Coastal · Lookalike_2% Cold</b> — spend runaway", tag:"auto"},
+  {day:1, when:"16:20", who:"You",       acct:"EMBER",   camp:"EMBER-PROMO", what:"Paused <b>Ember · Promo_Reel_30s</b> after fatigue alert", tag:"manual"},
+  {day:1, when:"11:05", who:"Auto · R1", acct:"OLIVE",   camp:null,          what:"Paused 2 ads in <b>Olive & Vine</b> — chronic underperformers", tag:"auto"},
+  {day:3, when:"14:30", who:"You",       acct:"NORDIC",  camp:"NORDIC-BR",   what:"Adjusted budget on <b>Nordic · Broad_Prospecting</b> +€25/day", tag:"manual"},
+  {day:5, when:"10:02", who:"Auto · R4", acct:"DOUGH",   camp:"DOUGH-WK",    what:"Flagged <b>Dough Bros · Weekend_Push</b> — below target 4d", tag:"auto"},
+];
+
+/* ---------------- Period KPIs (Today view) ----------------
+   7 columns: net profit, revenue, results, cost/result,
+   registrations completed, cost/registration, Results ROAS  */
+const periodData = {
+  today:     {note:"vs yesterday",     netProfit:"€28,540", np:"▲ 8.1%",npc:"up",  revenue:"€61,140", rv:"▲ 4.1%",rvc:"up",  results:"612",   rs:"▲ 3.2%",rsc:"up",  cpr:"€30.10", cp:"▼ €0.40",cpc:"up",  regs:"980",    rg:"▲ 6.0%",rgc:"up",  cpReg:"€18.80", cr:"▲ €0.30",crc:"down", roas:"3.32×", ro:"▼ 0.18",roc:"down"},
+  yesterday: {note:"vs 2 days ago",    netProfit:"€26,400", np:"▲ 2.4%",npc:"up",  revenue:"€57,200", rv:"▼ 1.2%",rvc:"down",results:"583",   rs:"▼ 0.8%",rsc:"down",cpr:"€29.78", cp:"▼ €0.12",cpc:"up",  regs:"921",    rg:"▲ 1.1%",rgc:"up",  cpReg:"€18.85", cr:"▲ €0.10",crc:"down", roas:"3.30×", ro:"▼ 0.04",roc:"down"},
+  "7d":      {note:"vs prior 7 days",  netProfit:"€196,200",np:"▲ 6.5%",npc:"up",  revenue:"€414,300",rv:"▲ 5.2%",rvc:"up",  results:"4,210", rs:"▲ 4.7%",rsc:"up",  cpr:"€29.64", cp:"▼ €0.55",cpc:"up",  regs:"6,740",  rg:"▲ 5.9%",rgc:"up",  cpReg:"€18.52", cr:"▼ €0.21",crc:"up",   roas:"3.32×", ro:"▲ 0.06",roc:"up"},
+  "30d":     {note:"vs prior 30 days", netProfit:"€824,500",np:"▲ 11.3%",npc:"up", revenue:"€1.74M",  rv:"▲ 9.8%",rvc:"up",  results:"17,980",rs:"▲ 8.4%",rsc:"up",  cpr:"€29.53", cp:"▼ €0.71",cpc:"up",  regs:"28,400", rg:"▲ 9.1%",rgc:"up",  cpReg:"€18.70", cr:"▼ €0.15",crc:"up",   roas:"3.28×", ro:"▼ 0.05",roc:"down"},
+};
+let curPeriod = "today";
+function renderKPIs(){
+  const d = periodData[curPeriod];
+  const cards = [
+    {hero:true, label:"Net profit", v:d.netProfit, dt:d.np, c:d.npc},
+    {label:"Revenue",                v:d.revenue,  dt:d.rv, c:d.rvc},
+    {label:"Results",                v:d.results,  dt:d.rs, c:d.rsc},
+    {label:"Cost per result",        v:d.cpr,      dt:d.cp, c:d.cpc},
+    {label:"Registrations completed",v:d.regs,     dt:d.rg, c:d.rgc},
+    {label:"Cost per registration",  v:d.cpReg,    dt:d.cr, c:d.crc},
+    {label:"Results ROAS",           v:d.roas,     dt:d.ro, c:d.roc},
+  ];
+  $("#kpis").innerHTML = cards.map(c=>`
+    <div class="kpi${c.hero?' hero':''}">
+      <div class="label">${c.label}</div>
+      <div class="val">${c.v}</div>
+      <div class="delta ${c.c}">${c.dt}</div>
+    </div>`).join("");
+  $("#periodNote").textContent = d.note;
+}
+
+/* ---------------- Helpers ---------------- */
+const $ = s => document.querySelector(s);
+const acctName = id => (accounts.find(a=>a.id===id)||{}).name || id;
+function roasClass(r,t){ if(r>=t) return "roas-good"; if(r>=t*0.8) return "roas-warn"; return "roas-bad"; }
+function fmt(n){ return "€"+n.toLocaleString("en-US"); }
+
+/* ---------------- Render: queue ---------------- */
+function renderQueue(){
+  const f = $("#acctFilter").value;
+  const items = queue.filter(q => f==="all" || q.acct===f);
+  const el = $("#queue");
+  $("#queueCount").textContent = items.length;
+  $("#navCount").textContent = queue.length;
+  // reflect current scope in the header
+  const scopeTxt = f==="all"
+    ? `All accounts (14) · all campaigns`
+    : `${acctName(f)} · all campaigns`;
+  $("#viewScope").textContent = scopeTxt;
+  $("#viewSub").textContent = `${items.length} item${items.length!==1?"s":""} ranked by money at risk · ROAS target 3.0×`;
+  if(!items.length){ el.innerHTML = '<div class="empty">All clear — nothing needs attention for this filter. 🎉</div>'; return; }
+  el.innerHTML = items.map(q=>{
+    const t = (accounts.find(a=>a.id===q.acct)||{}).target||3.0;
+    const actionBtns = q.type==="kill"
+      ? `<button class="btn danger" onclick="act(${q.id},'Paused')">Pause</button>
+         <button class="btn ghost" onclick="act(${q.id},'Snoozed')">Snooze</button>`
+      : q.type==="budget"
+      ? `<button class="btn primary" onclick="act(${q.id},'Budget adjusted')">Adjust budget</button>
+         <button class="btn danger" onclick="act(${q.id},'Paused')">Pause</button>`
+      : `<button class="btn" onclick="act(${q.id},'Marked watched')">Keep watching</button>
+         <button class="btn danger" onclick="act(${q.id},'Paused')">Pause</button>`;
+    return `<div class="card" id="card-${q.id}">
+      <div class="sev ${q.sev}"></div>
+      <div class="body">
+        <div class="meta">
+          <span class="acct-tag">${q.acct}</span>${acctName(q.acct)}
+          <span>·</span><span>${q.unit}</span>
+          <span class="roas-chip ${roasClass(q.roas,t)}">${q.roas.toFixed(2)}× ROAS</span>
+        </div>
+        <div class="desc">${q.issue}</div>
+      </div>
+      <div class="stake"><div class="n">${fmt(q.stake)}</div><div class="l">at risk / wk</div></div>
+      <div class="actions">${actionBtns}<button class="btn ghost" onclick="toast('Would open ${q.acct} in Ads Manager')">Open ↗</button></div>
+    </div>`;
+  }).join("");
+}
+
+function act(id, label){
+  const item = queue.find(q=>q.id===id);
+  const card = $("#card-"+id);
+  card.classList.add("removing");
+  feed.unshift({day:0, when:"now", who:"You", acct:item.acct, camp:null, what:`${label} <b>${item.acct} · ${item.unit}</b> — ${item.roas.toFixed(2)}× ROAS`, tag:"manual"});
+  setTimeout(()=>{ queue = queue.filter(q=>q.id!==id); renderQueue(); renderFeed(); }, 260);
+  toast(`${label}: ${item.unit}`);
+}
+
+/* ---------------- Render: accounts ---------------- */
+function renderAccounts(){
+  $("#acctBody").innerHTML = accounts.map(a=>{
+    const roas = a.rev/a.spend;
+    const pct = Math.min(100, (roas/a.target)*100);
+    const col = roas>=a.target?"var(--green)":roas>=a.target*0.8?"var(--amber)":"var(--red)";
+    const diff = ((roas-a.target)).toFixed(2);
+    const flags = queue.filter(q=>q.acct===a.id).length;
+    return `<tr class="row">
+      <td><b>${a.name}</b><br><span style="color:var(--faint);font-size:12px">${a.id}</span></td>
+      <td><span class="status-dot s-${a.status}"></span>${a.status==="green"?"Healthy":a.status==="amber"?"Watch":"At risk"}</td>
+      <td>${fmt(a.spend)}</td>
+      <td>${fmt(a.rev)}</td>
+      <td><b>${roas.toFixed(2)}×</b></td>
+      <td><span class="bar"><i style="width:${pct}%;background:${col}"></i></span>
+          <span style="color:${col};font-weight:600;margin-left:8px">${diff>=0?"+":""}${diff}</span></td>
+      <td>${flags?`<span class="roas-chip roas-bad">${flags} flag${flags>1?"s":""}</span>`:'<span style="color:var(--faint)">—</span>'}</td>
+      <td><a class="mini-link" onclick="toast('Would drill into ${a.name}')">View ↗</a></td>
+    </tr>`;
+  }).join("");
+}
+
+/* ---------------- Scope + condition text ---------------- */
+function scopeLabel(scope){
+  if(scope.level==="all") return "All accounts";
+  if(scope.level==="account") return acctName(scope.id);
+  if(scope.level==="campaign"){ const c=campaigns.find(x=>x.id===scope.id); return c?acctName(c.acct)+" · "+c.name+" campaign":scope.id; }
+  if(scope.level==="adset"){ const a=adsets.find(x=>x.id===scope.id); return a?acctName(a.acct)+" · "+a.name:scope.id; }
+}
+const scopeIcon = {all:"▦",account:"▦",campaign:"◳",adset:"◰"};
+const unitFmt = {spend:v=>"€"+v, roas:v=>v+"×", cpr:v=>"€"+v, frequency:v=>v};
+function condText(r){
+  let s = `IF ${r.metric1} ${r.op1} ${unitFmt[r.metric1](r.val1)}`;
+  if(r.metric2 && r.metric2!=="none") s += ` AND ${r.metric2} ${r.op2} ${unitFmt[r.metric2](r.val2)}`;
+  s += ` FOR ${r.days}d → ${r.action==="pause_creative"?"PAUSE creative":r.action==="pause_adset"?"PAUSE ad set":"ALERT"}`;
+  return s;
+}
+
+/* ---------------- Render: rules ---------------- */
+function renderRules(){
+  $("#rules").innerHTML = rules.map(r=>`
+    <div class="rule" id="rule-${r.id}">
+      <div class="toggle on" onclick="toast('Rule enabled/disabled')"><i></i></div>
+      <div class="logic">
+        <span class="scope-chip sc-${r.scope.level}">${scopeIcon[r.scope.level]} ${scopeLabel(r.scope)}</span>
+        <div class="name">${r.name}</div>
+        <div class="cond">${condText(r)}</div>
+      </div>
+      <div class="stats">${r.fired||"new"}</div>
+      <div class="seg">
+        <button class="${r.mode==='alert'?'on':''}" onclick="setMode(${r.id},'alert')">Alert</button>
+        <button class="${r.mode==='auto'?'on auto':''}" onclick="setMode(${r.id},'auto')">Auto</button>
+      </div>
+      <button class="del" title="Delete rule" onclick="delRule(${r.id})">×</button>
+    </div>`).join("");
+  $("#ruleCount").textContent = rules.length;
+}
+function setMode(id,mode){
+  const r = rules.find(x=>x.id===id); r.mode=mode; renderRules();
+  toast(mode==="auto" ? `"${r.name}" will now act automatically (paused-only)` : `"${r.name}" set to alert-only`);
+}
+function delRule(id){ rules = rules.filter(r=>r.id!==id); renderRules(); toast("Rule deleted"); }
+
+/* ---------------- Rule builder ---------------- */
+function onLevel(){
+  const lvl = $("#b-level").value, tgt = $("#b-target");
+  if(lvl==="all"){ tgt.style.display="none"; updatePreview(); return; }
+  tgt.style.display="";
+  let opts = [];
+  if(lvl==="account") opts = accounts.map(a=>`<option value="${a.id}">${a.name}</option>`);
+  if(lvl==="campaign") opts = campaigns.map(c=>`<option value="${c.id}">${acctName(c.acct)} · ${c.name}</option>`);
+  if(lvl==="adset") opts = adsets.map(a=>`<option value="${a.id}">${acctName(a.acct)} · ${a.name}</option>`);
+  tgt.innerHTML = opts.join("");
+  updatePreview();
+}
+function readBuilder(){
+  const lvl = $("#b-level").value;
+  return {
+    scope:{level:lvl, id: lvl==="all"?null:$("#b-target").value},
+    metric1:$("#b-m1").value, op1:$("#b-op1").value, val1:parseFloat($("#b-v1").value)||0,
+    metric2:$("#b-m2").value, op2:$("#b-op2").value, val2:parseFloat($("#b-v2").value)||0,
+    days:parseInt($("#b-days").value)||1,
+    action:$("#b-action").value
+  };
+}
+function updatePreview(){
+  const r = readBuilder();
+  const p = $("#b-preview");
+  p.classList.add("show");
+  p.innerHTML = `On <b>${scopeLabel(r.scope)}</b>: ${condText(r)} &nbsp;<span style="color:var(--faint)">(starts in Alert mode · safety floors enforced)</span>`;
+}
+function addRule(){
+  const r = readBuilder();
+  if(r.metric1==="roas"&&r.op1===">"&&r.val1<r.target){}
+  const newRule = Object.assign({id:Date.now(), name:"Custom rule", mode:"alert", fired:"new"}, r);
+  rules.push(newRule);
+  renderRules();
+  const node = $("#rule-"+newRule.id); if(node) node.classList.add("new-rule");
+  if(node) node.scrollIntoView({behavior:"smooth",block:"center"});
+  toast("Rule added (Alert mode) — flip to Auto when you trust it");
+}
+
+/* ---------------- Render: feed (with filters) ---------------- */
+function dayLabel(d){ return d===0?"Today":d===1?"Yesterday":d+" days ago"; }
+function whenLabel(e){ return e.day===0 ? e.when : e.day===1 ? "Yest · "+e.when : e.when; }
+function renderFeed(){
+  const fd = ($("#fDate")||{}).value || "all";
+  const fc = ($("#fCamp")||{}).value || "all";
+  const ft = ($("#fType")||{}).value || "all";
+  let items = feed.filter(e=>{
+    if(fd==="0" && e.day!==0) return false;      // Today
+    if(fd==="1" && e.day!==1) return false;      // Yesterday
+    if(fd==="7" && e.day>7)  return false;       // Last 7 days
+    if(fc!=="all" && e.camp!==fc) return false;  // campaign
+    if(ft!=="all" && e.tag!==ft) return false;   // type
+    return true;
+  });
+  const cnt = $("#feedCount");
+  if(cnt) cnt.textContent = `${items.length} action${items.length!==1?"s":""}${fc!=="all"?" · "+ (campaigns.find(c=>c.id===fc)||{}).name+" campaign":""}`;
+  const el = $("#feed");
+  if(!items.length){ el.innerHTML = '<div class="empty">No activity matches these filters.</div>'; return; }
+  // group by day
+  let html="", lastDay=null;
+  items.sort((a,b)=>a.day-b.day);
+  items.forEach(e=>{
+    if(e.day!==lastDay){ html+=`<div class="date-group">${dayLabel(e.day)}</div>`; lastDay=e.day; }
+    html+=`<div class="ev">
+      <span class="when">${whenLabel(e)}</span>
+      <span class="who">${e.who}</span>
+      <span class="what">${e.what}</span>
+      <span class="tag ${e.tag}">${e.tag==="auto"?"AUTO":"MANUAL"}</span>
+    </div>`;
+  });
+  el.innerHTML = html;
+}
+function clearFeedFilters(){
+  ["fDate","fCamp","fType"].forEach(id=>{const e=$("#"+id); if(e) e.value="all";});
+  renderFeed(); toast("Filters cleared");
+}
+
+/* ---------------- Nav ---------------- */
+const titles = {
+  today:["Needs attention today","Ranked across all accounts by money at risk"],
+  accounts:["All accounts","Portfolio health at a glance"],
+  rules:["Automation rules","Alert first, automate once trusted"],
+  activity:["Activity log","Manual + automated actions across the book"]
+};
+document.querySelectorAll("#nav a").forEach(a=>{
+  a.onclick = ()=>{
+    document.querySelectorAll("#nav a").forEach(x=>x.classList.remove("active"));
+    a.classList.add("active");
+    const v = a.dataset.view;
+    document.querySelectorAll(".view").forEach(s=>s.classList.remove("active"));
+    $("#view-"+v).classList.add("active");
+    $("#viewTitle").textContent = titles[v][0];
+    $("#viewSub").textContent = titles[v][1];
+    // scope tag only applies to the Today queue
+    const st = $("#viewScope");
+    if(v==="today"){ st.style.display=""; renderQueue(); } else { st.style.display="none"; }
+  };
+});
+
+/* ---------------- Toast ---------------- */
+let toastT;
+function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.add("show"); clearTimeout(toastT); toastT=setTimeout(()=>t.classList.remove("show"),2200); }
+
+/* ---------------- Init ---------------- */
+(function init(){
+  const sel = $("#acctFilter");
+  accounts.forEach(a=> sel.insertAdjacentHTML("beforeend", `<option value="${a.id}">${a.name}</option>`));
+  sel.onchange = renderQueue;
+  // populate Activity campaign filter
+  const fc = $("#fCamp");
+  if(fc) campaigns.forEach(c=> fc.insertAdjacentHTML("beforeend", `<option value="${c.id}">${acctName(c.acct)} · ${c.name}</option>`));
+  renderKPIs();
+  // period segmented control
+  document.querySelectorAll("#periodSeg button").forEach(b=>{
+    b.onclick = ()=>{
+      document.querySelectorAll("#periodSeg button").forEach(x=>x.classList.remove("on"));
+      b.classList.add("on"); curPeriod = b.dataset.p; renderKPIs();
+    };
+  });
+  renderQueue(); renderAccounts(); renderRules(); renderFeed();
+  // builder: populate target + live preview
+  onLevel();
+  ["b-level","b-target","b-m1","b-op1","b-v1","b-m2","b-op2","b-v2","b-days","b-action"]
+    .forEach(id=>{ const e=document.getElementById(id); if(e){ e.addEventListener("input",updatePreview); e.addEventListener("change",updatePreview);} });
+})();
+</script>
+</body>
+</html>

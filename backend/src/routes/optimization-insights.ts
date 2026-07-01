@@ -5,9 +5,10 @@
 
 import { Router, Response } from 'express';
 import { authenticate, requireRoles, AuthRequest } from '../middleware/auth';
-import { Agent } from '../models';
+import { Agent, ActionLog } from '../models';
 import { config } from '../config';
 import axios from 'axios';
+import { generateId } from '../utils';
 import {
   BleedingBudgetDetector,
   CreativeFatigueDetector,
@@ -493,6 +494,33 @@ router.post('/execute-action', authenticate, requireRoles('USER', 'ADMIN'), asyn
         detail: result.message || result.error_details || 'Agent returned an error',
         agent_response: result,
       });
+    }
+
+    // Audit-feed write. Best-effort: a logging failure must not break the
+    // user's action. Only the action types that map onto our verbs land here;
+    // duplicate / frequency_cap / bid_strategy stay off the feed until we
+    // extend the enum.
+    const logVerb: 'pause' | 'activate' | 'budget_adjust' | null =
+      action_type === 'pause' ? 'pause'
+      : action_type === 'activate' ? 'activate'
+      : action_type === 'budget' ? 'budget_adjust'
+      : null;
+    if (logVerb) {
+      try {
+        await ActionLog.create({
+          id: generateId('act'),
+          user_id: agent.user_id,
+          agent_id: agent.id,
+          [entityType === 'ad' ? 'ad_id' : 'ad_set_id']: entity_id,
+          source: 'optimization',
+          actor: req.user!.id,
+          action_type: logVerb,
+          description: `${logVerb === 'pause' ? 'Paused' : logVerb === 'activate' ? 'Activated' : 'Adjusted budget on'} <b>${agent.name} · ${entity_id}</b>`,
+          context: { entity_type: entityType, action_params: action_params ?? null },
+        });
+      } catch (logErr) {
+        console.error('ActionLog write failed (optimization execute-action):', logErr);
+      }
     }
 
     res.json({

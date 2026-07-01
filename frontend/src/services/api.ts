@@ -449,6 +449,105 @@ class ApiService {
     if (lifetimeBudget !== undefined) params.lifetime_budget = lifetimeBudget;
     return this.api.put(`/meta/adsets/${adsetId}/budget?agent_id=${agentId}`, params);
   }
+
+  /* ── Portfolio (universal shell) ──────────────────────────────────── */
+
+  async getPortfolioAccounts(): Promise<PortfolioAccountsResponse> {
+    const r = await this.api.get<PortfolioAccountsResponse>('/api/portfolio/accounts');
+    return r.data;
+  }
+
+  async getPortfolioKpis(period: PortfolioPeriod = 'last_7d'): Promise<PortfolioKpisResponse> {
+    const r = await this.api.get<PortfolioKpisResponse>(`/portfolio/kpis?period=${period}`);
+    return r.data;
+  }
+
+  async getPortfolioActionQueue(): Promise<PortfolioActionQueueResponse> {
+    const r = await this.api.post<PortfolioActionQueueResponse>('/api/portfolio/action-queue', {});
+    return r.data;
+  }
+
+  async getPortfolioActivity(filters: PortfolioActivityFilters = {}): Promise<PortfolioActivityResponse> {
+    const params = new URLSearchParams();
+    if (filters.agent_id) params.set('agent_id', filters.agent_id);
+    if (filters.campaign_id) params.set('campaign_id', filters.campaign_id);
+    if (filters.source_type) params.set('source_type', filters.source_type);
+    if (filters.since != null) params.set('since', String(filters.since));
+    if (filters.limit != null) params.set('limit', String(filters.limit));
+    const qs = params.toString();
+    const r = await this.api.get<PortfolioActivityResponse>(`/api/portfolio/activity${qs ? '?' + qs : ''}`);
+    return r.data;
+  }
+}
+
+/* ── Portfolio types ────────────────────────────────────────────────── */
+
+export type PortfolioPeriod = 'today' | 'yesterday' | 'last_7d' | 'last_30d';
+
+export interface PortfolioAccount {
+  id: string;
+  name: string;
+  status: 'green' | 'amber' | 'red';
+  spend: number;
+  revenue: number;
+  roas: number;
+  target: number;
+  flags: number;
+  agent_status: string;
+}
+export interface PortfolioAccountsResponse { accounts: PortfolioAccount[]; }
+
+export interface PortfolioKpis {
+  spend: number;
+  revenue: number;
+  conversions: number;
+  cpa: number;
+  link_clicks: number;
+  cpc: number;
+  roas: number;
+}
+export interface PortfolioKpisResponse { period: PortfolioPeriod; kpis: PortfolioKpis; }
+
+export interface PortfolioQueueItem {
+  id: string;
+  sev: 'high' | 'med' | 'low';
+  acct: string;
+  acct_name: string;
+  entity_id: string;
+  entity_type: 'adset' | 'ad';
+  unit: string;
+  roas: number | null;
+  issue: string;
+  stake: number;
+  type: 'kill' | 'budget' | 'watch';
+  module: string;
+  priority: string;
+  confidence: number;
+}
+export interface PortfolioActionQueueResponse { items: PortfolioQueueItem[]; count: number; }
+
+export interface PortfolioActivityEntry {
+  id: string;
+  user_id: string;
+  agent_id: string;
+  campaign_id?: string;
+  ad_set_id?: string;
+  ad_id?: string;
+  source: string;
+  actor: string;
+  action_type: 'pause' | 'activate' | 'budget_adjust' | 'alert' | 'flag';
+  description: string;
+  context?: Record<string, unknown>;
+  created_at: string;
+}
+export interface PortfolioActivityResponse { entries: PortfolioActivityEntry[]; count: number; }
+export interface PortfolioActivityFilters {
+  agent_id?: string;
+  campaign_id?: string;
+  source_type?: 'auto' | 'manual';
+  /** Number of days back from now; omit for no time filter. */
+  since?: number;
+  limit?: number;
 }
 
 export const apiService = new ApiService();
